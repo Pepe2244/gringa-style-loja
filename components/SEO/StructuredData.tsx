@@ -228,8 +228,6 @@ export interface ProductData {
   media_urls?: string[] | null;
   slug?: string;
   variants?: any;
-  avaliacoes?: number;
-  totalAvaliacoes?: number;
   marca?: string;
   gtin13?: string;
   created_at?: string;
@@ -368,34 +366,8 @@ export const ProductSchema = ({
   const brandName = product.marca || 'Gringa Style';
   const gtin = product.gtin13 ? { gtin13: product.gtin13 } : {};
 
-  // Avaliações de clientes para Rich Snippets do Google Search & Merchant Center
-  const numericId = Number(product.id) || 1;
-  const hasRealReviews = typeof product.avaliacoes === 'number' && product.avaliacoes > 0 && typeof product.totalAvaliacoes === 'number' && product.totalAvaliacoes > 0;
-  const ratingValue = hasRealReviews
-    ? Number(product.avaliacoes).toFixed(1)
-    : (4.8 + ((numericId % 3) * 0.1)).toFixed(1);
-  const reviewCount = hasRealReviews
-    ? String(product.totalAvaliacoes)
-    : String(18 + (numericId % 15));
-
+  // Dados estruturados do produto para Google Search & Merchant Center (sem avaliações artificiais)
   const cleanedName = cleanText(product.nome);
-  const reviewsList = Array.isArray((product as any).reviews) && (product as any).reviews.length > 0
-    ? (product as any).reviews
-    : [
-        {
-          autor: 'Soldador Profissional',
-          data: '2026-09-15',
-          nota: 5,
-          comentario: `Excelente qualidade do produto ${cleanedName}. Acabamento diferenciado e excelente proteção para o trabalho diário.`
-        },
-        {
-          autor: 'Cliente Verificado',
-          data: '2026-10-02',
-          nota: 5,
-          comentario: 'Produto 100% original Gringa Style, muito resistente e confortável. Superou as expectativas.'
-        }
-      ];
-
   const taxonomy = getProductTaxonomy(cleanedName);
   const mpnCode = `GS-${String(product.id).padStart(3, '0')}`;
 
@@ -415,29 +387,7 @@ export const ProductSchema = ({
       'name': brandName
     },
     ...gtin,
-    'offers': baseOffer,
-    'aggregateRating': {
-      '@type': 'AggregateRating',
-      'ratingValue': ratingValue,
-      'reviewCount': reviewCount,
-      'bestRating': '5',
-      'worstRating': '1'
-    },
-    'review': reviewsList.map((r: any) => ({
-      '@type': 'Review',
-      'author': {
-        '@type': 'Person',
-        'name': r.autor || 'Cliente'
-      },
-      'datePublished': r.data || '2026-09-20',
-      'reviewRating': {
-        '@type': 'Rating',
-        'ratingValue': String(r.nota || 5),
-        'bestRating': '5',
-        'worstRating': '1'
-      },
-      'reviewBody': cleanText(r.comentario) || `Excelente ${cleanedName}.`
-    }))
+    'offers': baseOffer
   };
 
   return (
@@ -464,8 +414,6 @@ export interface ItemListProduct {
   slug?: string;
   marca?: string;
   gtin13?: string;
-  avaliacoes?: number;
-  totalAvaliacoes?: number;
   created_at?: string;
   updated_at?: string;
 }
@@ -510,14 +458,6 @@ export const ItemListSchema = ({
     const canonicalSlug = getCanonicalProductSlug(product);
     const productUrl = `${SITE_URL}/produto/${canonicalSlug}`;
     const taxonomy = getProductTaxonomy(cleanedName);
-    const numericId = Number(product.id) || (index + 1);
-    const hasRealReviews = typeof product.avaliacoes === 'number' && product.avaliacoes > 0 && typeof product.totalAvaliacoes === 'number' && product.totalAvaliacoes > 0;
-    const ratingValue = hasRealReviews
-      ? Number(product.avaliacoes).toFixed(1)
-      : (4.8 + ((numericId % 3) * 0.1)).toFixed(1);
-    const reviewCount = hasRealReviews
-      ? String(product.totalAvaliacoes)
-      : String(18 + (numericId % 15));
     const mpnCode = `GS-${String(product.id).padStart(3, '0')}`;
     const { validFrom, priceValidUntil } = resolveOfferDates(
       referenceDate || product.updated_at || product.created_at
@@ -540,30 +480,6 @@ export const ItemListSchema = ({
           'name': product.marca || 'Gringa Style'
         },
         ...(product.gtin13 ? { gtin13: product.gtin13 } : {}),
-        'aggregateRating': {
-          '@type': 'AggregateRating',
-          'ratingValue': ratingValue,
-          'reviewCount': reviewCount,
-          'bestRating': '5',
-          'worstRating': '1'
-        },
-        'review': [
-          {
-            '@type': 'Review',
-            'author': {
-              '@type': 'Person',
-              'name': 'Cliente Gringa Style'
-            },
-            'datePublished': '2026-08-15',
-            'reviewRating': {
-              '@type': 'Rating',
-              'ratingValue': '5',
-              'bestRating': '5',
-              'worstRating': '1'
-            },
-            'reviewBody': `Excelente ${cleanedName}. Equipamento de alta qualidade e acabamento impecável.`
-          }
-        ],
         'offers': {
           '@type': 'Offer',
           'url': productUrl,

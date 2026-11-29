@@ -104,35 +104,44 @@ export async function getCachedCategories() {
 
 export async function getCachedRelatedProducts(product: any) {
     if (!product) return [];
-    return getCachedValue<any[]>(
-        async () => {
-            try {
+    try {
+        return await getCachedValue<any[]>(
+            async () => {
                 if (product.produtos_relacionados_ids && product.produtos_relacionados_ids.length > 0) {
-                    const { data } = await supabase
+                    const { data, error } = await supabase
                         .from('produtos')
                         .select('*')
                         .in('id', product.produtos_relacionados_ids)
                         .limit(4);
+                    if (error) {
+                        console.error('[ProductService] Erro ao buscar produtos relacionados por IDs:', error);
+                        throw error;
+                    }
                     return data || [];
                 } else if (product.categoria_id) {
-                    const { data } = await supabase
+                    const { data, error } = await supabase
                         .from('produtos')
                         .select('*')
                         .eq('categoria_id', product.categoria_id)
                         .neq('id', product.id)
                         .order('id', { ascending: false })
                         .limit(4);
+                    if (error) {
+                        console.error('[ProductService] Erro ao buscar produtos relacionados por categoria:', error);
+                        throw error;
+                    }
                     return data || [];
                 }
-            } catch {
                 return [];
-            }
-            return [];
-        },
-        [`related-products-${product.id}`],
-        ['produtos', 'relacionados'],
-        3600
-    );
+            },
+            [`related-products-${product.id}`],
+            ['produtos', 'relacionados'],
+            3600
+        );
+    } catch (error) {
+        console.error(`[ProductService] Falha transitória ao carregar produtos relacionados para produto ${product.id}:`, error);
+        return [];
+    }
 }
 
 // Normaliza uma string para comparação fonética/de slug (remove acentos, pontuações e hifens extras)
@@ -222,20 +231,6 @@ export const fetchProductBySlugOrId = cache(async (rawSlugOrId: string) => {
                         const candidate = allProducts.find((p: any) => p.id === legacyId);
                         if (candidate) return candidate;
                     }
-                }
-
-                // 6. Fallback por similaridade de tokens principais
-                const stopWords = new Set(['de', 'da', 'do', 'em', 'para', 'com', 'sem', 'style', 'gringa', 'a', 'o', 'e']);
-                const tokens = targetNorm
-                    .split('-')
-                    .filter(t => t.length > 2 && !stopWords.has(t));
-
-                if (tokens.length >= 2) {
-                    const candidate = allProducts.find((p: any) => {
-                        const normName = normalizeSlugCompare(p.nome || '');
-                        return tokens.every(token => normName.includes(token));
-                    });
-                    if (candidate) return candidate;
                 }
             }
 

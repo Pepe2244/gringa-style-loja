@@ -105,6 +105,7 @@ const nextConfig: NextConfig = {
         permanent: true,
       },
       // 1. Redirecionamento de slugs legados/malformados para os novos slugs canônicos
+      // Produtos removidos do catálogo retornam 404 diretamente, sem cadeia de redirecionamentos.
       {
         source: '/produto/culos-steelflex-neon--proteo-ocular-e-estilo-streetwear',
         destination: '/produto/oculos-steelflex-neon-protecao-ocular-e-estilo-streetwear',
@@ -156,38 +157,8 @@ const nextConfig: NextConfig = {
         permanent: true,
       },
       {
-        source: '/produto/kit-guerreiro-gtaw---gringa-style',
-        destination: '/produto/kit-guerreiro-gtaw-gringa-style',
-        permanent: true,
-      },
-      {
-        source: '/produto/kit-guerreiro-gtaw-',
-        destination: '/produto/kit-guerreiro-gtaw-gringa-style',
-        permanent: true,
-      },
-      {
-        source: '/produto/kit-gringa-style-air--mscara-minimalista-white--botina-miura-premium',
-        destination: '/produto/kit-gringa-style-air-mascara-minimalista-white-botina-miura-premium',
-        permanent: true,
-      },
-      {
         source: '/produto/bon-snapback-gringa-style---bordado-3d-em-alto-relevo',
         destination: '/produto/bone-snapback-gringa-style-bordado-3d-em-alto-relevo',
-        permanent: true,
-      },
-      {
-        source: '/produto/estilo-tropical---mscara-de-solda-em-fibra-de-vidro-personalizada',
-        destination: '/produto/estilo-tropical-mascara-de-solda-em-fibra-de-vidro-personalizada',
-        permanent: true,
-      },
-      {
-        source: '/produto/mscara-de-solda-profissional-em-fibra-de-vidro',
-        destination: '/produto/mascara-de-solda-profissional-em-fibra-de-vidro',
-        permanent: true,
-      },
-      {
-        source: '/produto/mscara-de-solda---air-model',
-        destination: '/produto/mascara-de-solda-air-model',
         permanent: true,
       },
       {

@@ -1,8 +1,10 @@
 import { NextResponse } from 'next/server';
+import { PHASE_PRODUCTION_BUILD } from 'next/constants';
 import { supabase } from '@/lib/supabase';
 import { getCanonicalProductSlug } from '@/utils/slugify';
 import { getProductTaxonomy } from '@/lib/taxonomy';
 import { isProductPromoActive } from '@/lib/checkout-pricing';
+import { buildSalePriceEffectiveDate } from '@/lib/feed-pricing';
 import { buildStorageUrl, isLegacyDeadStorageUrl } from '@/lib/site-config';
 import { isProntaEntrega } from '@/utils/productAvailability';
 
@@ -167,11 +169,13 @@ export async function GET() {
       }
 
       if (salePrice) {
-        const priceEffectiveStart = new Date().toISOString().split('.')[0] + 'Z';
-        const priceEffectiveEnd = new Date(new Date().setFullYear(new Date().getFullYear() + 1)).toISOString().split('.')[0] + 'Z';
+        const effectiveDate = buildSalePriceEffectiveDate(produto.inicio_promocao, produto.fim_promocao);
         itemsXml += `
-            <g:sale_price>${salePrice} BRL</g:sale_price>
-            <g:sale_price_effective_date>${priceEffectiveStart}/${priceEffectiveEnd}</g:sale_price_effective_date>`;
+            <g:sale_price>${salePrice} BRL</g:sale_price>`;
+        if (effectiveDate) {
+          itemsXml += `
+            <g:sale_price_effective_date>${effectiveDate}</g:sale_price_effective_date>`;
+        }
       }
 
       itemsXml += `
@@ -196,6 +200,9 @@ ${itemsXml}
     });
   } catch (error) {
     console.error('[Pinterest Feed] Erro crítico ao gerar feed:', error);
-    return new NextResponse('Erro interno ao gerar o feed do Pinterest.', { status: 500 });
+    if (process.env.NEXT_PHASE === PHASE_PRODUCTION_BUILD) {
+      return new NextResponse('Erro interno ao gerar o feed do Pinterest.', { status: 500 });
+    }
+    throw error;
   }
 }

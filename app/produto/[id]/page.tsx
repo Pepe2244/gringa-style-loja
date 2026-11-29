@@ -16,6 +16,14 @@ function getProductMediaUrls(product: any): string[] {
     return raw.filter((url: unknown): url is string => typeof url === 'string' && url.trim().length > 0);
 }
 
+function truncateAtWord(text: string, max = 155): string {
+    if (text.length <= max) return text;
+    const limit = max - 1;
+    const lastSpace = text.lastIndexOf(' ', limit);
+    const cut = lastSpace > 0 ? text.slice(0, lastSpace) : text.slice(0, limit);
+    return `${cut.trimEnd()}…`;
+}
+
 // Formata o título dinamicamente para não estourar os 60 caracteres da SERP do Google
 function formatSEOTitle(nome: string, precoFormatado: string, emEstoque: boolean, prontaEntrega: boolean): string {
     const estoqueBadge = !emEstoque ? 'Indisponível' : prontaEntrega ? 'Pronta Entrega' : 'Sob Encomenda';
@@ -98,7 +106,10 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     const descricaoLimpa = product.descricao?.replace(/<[^>]*>?/gm, '').replace(/\s+/g, ' ').trim() || '';
     
     // Descrição orientada a conversão (CTR) para os snippets do Google
-    const description = `Compre ${product.nome}${precoFormatado ? ` por R$ ${precoFormatado}` : ''}. ${estoqueTexto}, PIX com desconto e até 12x no cartão. ${descricaoLimpa}`.substring(0, 155);
+    const description = truncateAtWord(
+        `Compre ${product.nome}${precoFormatado ? ` por R$ ${precoFormatado}` : ''}. ${estoqueTexto}, PIX com desconto e até 12x no cartão. ${descricaoLimpa}`,
+        155
+    );
 
     return {
         title: {
@@ -180,10 +191,16 @@ export default async function ProductPage({ params }: Props) {
 
     const productUrl = buildCanonicalUrl(`/produto/${canonicalSlug}`);
     
-    // Executa categorias e produtos relacionados em paralelo com cache distribuído para TTFB ultrarrápido (< 100ms)
+    // Executa categorias e produtos relacionados em paralelo; falhas secundárias não impedem a abertura do produto
     const [categories, initialRelatedProducts] = await Promise.all([
-        getCachedCategories(),
-        getCachedRelatedProducts(product)
+        getCachedCategories().catch((e) => {
+            console.error('[ProductPage] categorias indisponíveis:', e);
+            return [];
+        }),
+        getCachedRelatedProducts(product).catch((e) => {
+            console.error('[ProductPage] produtos relacionados indisponíveis:', e);
+            return [];
+        }),
     ]);
     const dynamicCategory = product.categoria_id ? categories.find((c: any) => c.id === product.categoria_id) : null;
     const categoryName = dynamicCategory?.nome || (product.categoria_id ? CATEGORY_NAMES[product.categoria_id] : null);
@@ -204,6 +221,8 @@ export default async function ProductPage({ params }: Props) {
                 descricao: product.descricao,
                 preco: product.preco,
                 preco_promocional: product.preco_promocional,
+                inicio_promocao: product.inicio_promocao,
+                fim_promocao: product.fim_promocao,
                 slug: canonicalSlug,
                 em_estoque: product.em_estoque,
                 imagens: product.imagens,
@@ -211,8 +230,6 @@ export default async function ProductPage({ params }: Props) {
                 variants: product.variants,
                 tags: product.tags,
                 marca: product.marca || 'Gringa Style',
-                avaliacoes: product.avaliacoes,
-                totalAvaliacoes: product.total_avaliacoes || product.totalAvaliacoes,
                 gtin13: product.gtin13 || product.codigo_barras,
                 created_at: product.created_at,
                 updated_at: product.updated_at,
