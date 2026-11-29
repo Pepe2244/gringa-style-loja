@@ -49,7 +49,13 @@ const getCachedRawCampaign = unstable_cache(
  * Se estiver fora do período ou se não houver campanha ativa configurada, retorna null.
  */
 export async function getActiveCampaignFull(now = Date.now()): Promise<Campaign | null> {
-    const camp = await getCachedRawCampaign();
+    let camp: Campaign | null = null;
+    try {
+        camp = await getCachedRawCampaign();
+    } catch (err) {
+        console.error('[CampaignService] Erro no cache de campanha:', err);
+        return null;
+    }
     if (!camp) return null;
 
     if (!isDateWithinRange(camp.data_inicio, camp.data_fim, now)) {

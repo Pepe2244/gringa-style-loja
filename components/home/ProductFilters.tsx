@@ -47,10 +47,11 @@ export default function ProductFilters({
     const [showMobileFilters, setShowMobileFilters] = useState(false);
 
     useEffect(() => {
-        const updateMobile = () => setIsMobile(window.matchMedia('(max-width: 768px)').matches);
+        const mobileQuery = window.matchMedia('(max-width: 768px)');
+        const updateMobile = () => setIsMobile(mobileQuery.matches);
         updateMobile();
-        window.addEventListener('resize', updateMobile);
-        return () => window.removeEventListener('resize', updateMobile);
+        mobileQuery.addEventListener('change', updateMobile);
+        return () => mobileQuery.removeEventListener('change', updateMobile);
     }, []);
 
     const sortOptions = [
@@ -262,7 +263,7 @@ export default function ProductFilters({
 
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#ccc', fontSize: '0.82rem' }}>
                             <SlidersHorizontal size={14} />
-                            <span>Até R$ {priceRange[1].toLocaleString('pt-BR')}</span>
+                            <span>Até R$ {String(Math.round(priceRange[1])).replace(/\B(?=(\d{3})+(?!\d))/g, '.')}</span>
                         </div>
                     </div>
                 </div>

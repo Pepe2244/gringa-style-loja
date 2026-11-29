@@ -109,8 +109,8 @@ export default function ShippingEstimator({ productId }: { productId?: number })
                 {/* Linha 2: Botão ocupa largura total */}
                 <button
                     onClick={handleCalculate}
-                    disabled={loading || (country === 'BR' ? cep.replace(/\D/g, '').length !== 8 : cep.trim().length < 3)}
-                    style={{ width: '100%', padding: '10px', background: 'var(--cor-destaque)', color: 'white', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: loading ? 'not-allowed' : 'pointer', opacity: loading ? 0.7 : 1 }}
+                    disabled={loading}
+                    style={{ width: '100%', padding: '10px', background: 'var(--cor-destaque)', color: '#111', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: loading ? 'not-allowed' : 'pointer', opacity: loading ? 0.7 : 1 }}
                 >
                     {loading ? 'Calculando...' : 'Calcular Frete'}
                 </button>

@@ -6,6 +6,7 @@ import { getCachedValue } from '@/lib/cache';
 import { isColumnMissingError } from '@/lib/product-service';
 import { buildCanonicalUrl, siteConfig } from '@/lib/site-config';
 import { BreadcrumbSchema, CollectionPageSchema, ItemListSchema } from '@/components/SEO/StructuredData';
+import { isProductPromoActive } from '@/lib/checkout-pricing';
 
 export const revalidate = 60;
 
@@ -81,7 +82,10 @@ export default async function LojaPage() {
       ['loja-categories-list'],
       ['categorias', 'loja'],
       60,
-    ),
+    ).catch((err) => {
+      console.error('[LojaPage] categorias indisponíveis:', err);
+      return [];
+    }),
     getCachedValue(
       async () => {
         const { data, error } = await supabase.from('configuracoes').select('*').eq('chave', 'dias_novo').maybeSingle();
@@ -91,10 +95,14 @@ export default async function LojaPage() {
       ['loja-config-dias-novo'],
       ['configuracoes', 'loja'],
       60,
-    ),
+    ).catch((err) => {
+      console.error('[LojaPage] config dias_novo indisponível:', err);
+      return 7;
+    }),
   ]);
 
   const lojaUrl = buildCanonicalUrl('/loja');
+  const activePromoIds = products.filter((p) => isProductPromoActive(p)).map((p) => p.id);
 
   return (
     <>
@@ -140,7 +148,7 @@ export default async function LojaPage() {
           slug: p.slug,
         })),
       }} />
-      <HomeContent initialProducts={products} categories={categories} diasNovo={diasNovo} />
+      <HomeContent initialProducts={products} categories={categories} diasNovo={diasNovo} initialActivePromoIds={activePromoIds} />
     </>
   );
 }

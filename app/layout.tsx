@@ -147,7 +147,9 @@ export default function RootLayout({
           <ErrorBoundary>
             <div className="flex flex-col min-h-screen">
               <Header />
-              <CampaignBannerServer />
+              <Suspense fallback={null}>
+                <CampaignBannerServer />
+              </Suspense>
               <main className="flex-grow">{children}</main>
 
               <CookieConsent />

@@ -211,11 +211,6 @@ const nextConfig: NextConfig = {
         destination: '/produto/mascara-de-solda-gringa-style-linha-sand-croco',
         permanent: true,
       },
-      {
-        source: '/produto/botina-miura-premium-em-couro-nobuck---conforto-ttico-e-resistncia-extrema',
-        destination: '/produto/botina-miura-premium-em-couro-nobuck-conforto-tatico-e-resistencia-extrema',
-        permanent: true,
-      },
       // Slugs com prefixo numérico legados (encontrados em backlinks e Netlify)
       {
         source: '/produto/8-bon-gringa-style-aba-curva',

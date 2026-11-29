@@ -1,9 +1,10 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import dynamic from 'next/dynamic';
 import { Product, Category } from '@/types';
 import { isProductPromoActive } from '@/lib/checkout-pricing';
+import { buildWhatsAppUrl } from '@/lib/site-config';
 import { useToast } from '@/context/ToastContext';
 import ProductFilters from '@/components/home/ProductFilters';
 import ProductGrid from '@/components/home/ProductGrid';
@@ -21,9 +22,10 @@ interface HomeContentProps {
     initialProducts: Product[];
     categories: Category[];
     diasNovo: number;
+    initialActivePromoIds?: number[];
 }
 
-export default function HomeContent({ initialProducts, categories, diasNovo }: HomeContentProps) {
+export default function HomeContent({ initialProducts, categories, diasNovo, initialActivePromoIds }: HomeContentProps) {
     const { showToast } = useToast();
     const [products, setProducts] = useState<Product[]>(initialProducts);
     const [searchTerm, setSearchTerm] = useState('');
@@ -54,13 +56,29 @@ export default function HomeContent({ initialProducts, categories, diasNovo }: H
     const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
     const [isPurchaseModalOpen, setIsPurchaseModalOpen] = useState(false);
     const [selectedVariant, setSelectedVariant] = useState<{ tipo: string; opcao: string } | null>(null);
+    const lastTrackedSearchRef = useRef('');
 
-    const getPrecoFinal = (p: Product) => {
-        if (!isProductPromoActive(p, nowMs ?? undefined) || !p.preco_promocional) {
-            return p.preco;
+    const promoIdSet = useMemo(() => new Set(initialActivePromoIds || []), [initialActivePromoIds]);
+
+    const isPromoActiveSafe = useCallback((p: Product) => {
+        if (nowMs !== null) {
+            return isProductPromoActive(p, nowMs);
         }
-        return p.preco_promocional;
-    };
+        if (initialActivePromoIds) {
+            return promoIdSet.has(p.id);
+        }
+        return !p.inicio_promocao && !p.fim_promocao && isProductPromoActive(p, 0);
+    }, [nowMs, initialActivePromoIds, promoIdSet]);
+
+    useEffect(() => {
+        const trimmed = debouncedSearchTerm.trim();
+        if (trimmed && trimmed !== lastTrackedSearchRef.current) {
+            lastTrackedSearchRef.current = trimmed;
+            trackSearchQuery(trimmed, products.length);
+        } else if (!trimmed) {
+            lastTrackedSearchRef.current = '';
+        }
+    }, [debouncedSearchTerm, products.length]);
 
     const normalizeString = (str: string) => {
         if (!str) return '';
@@ -97,49 +115,58 @@ export default function HomeContent({ initialProducts, categories, diasNovo }: H
         }
     };
 
-    const filteredProducts = products.filter(product => {
-        const term = normalizeString(debouncedSearchTerm);
-        const stopWords = ['de', 'da', 'do', 'e', 'para', 'com', 'em', 'um', 'uma'];
-        const tokens = term.split(/\s+/).filter(t => t.length > 0 && !stopWords.includes(t));
-        const combined = `${normalizeString(product.nome)} ${normalizeString(product.descricao)} ${normalizeString(getSearchableAvailabilityText(product))}`;
-        const matchSearch = !term || combined.includes(term) || (tokens.length > 0 && tokens.every(token => combined.includes(token)));
-
-        const matchCategory = selectedCategory ? product.categoria_id === selectedCategory : true;
-        const matchPrice = getPrecoFinal(product) >= priceRange[0] && getPrecoFinal(product) <= priceRange[1];
-        const matchStock = !inStockOnly || product.em_estoque;
-        const matchDiscount = !hasDiscountOnly || isProductPromoActive(product, nowMs ?? undefined);
-
-        return matchSearch && matchCategory && matchPrice && matchStock && matchDiscount;
-    }).sort((a, b) => {
-        if (sortType === 'menor-preco') {
-            return getPrecoFinal(a) - getPrecoFinal(b);
-        } else if (sortType === 'maior-preco') {
-            return getPrecoFinal(b) - getPrecoFinal(a);
-        } else if (sortType === 'az') {
-            return a.nome.localeCompare(b.nome);
-        } else if (sortType === 'za') {
-            return b.nome.localeCompare(a.nome);
-        } else {
-            const aHasPromo = isProductPromoActive(a, nowMs ?? undefined);
-            const bHasPromo = isProductPromoActive(b, nowMs ?? undefined);
-
-            if (aHasPromo && !bHasPromo) return -1;
-            if (!aHasPromo && bHasPromo) return 1;
-
-            if (nowMs !== null) {
-                const limitMs = nowMs - diasNovo * 24 * 60 * 60 * 1000;
-                const aTime = a.created_at ? new Date(a.created_at).getTime() : NaN;
-                const bTime = b.created_at ? new Date(b.created_at).getTime() : NaN;
-                const aNew = !Number.isNaN(aTime) && aTime > limitMs;
-                const bNew = !Number.isNaN(bTime) && bTime > limitMs;
-
-                if (aNew && !bNew) return -1;
-                if (!aNew && bNew) return 1;
+    const filteredProducts = useMemo(() => {
+        const getPrecoFinal = (p: Product) => {
+            if (!isPromoActiveSafe(p) || !p.preco_promocional) {
+                return p.preco;
             }
+            return p.preco_promocional;
+        };
 
-            return a.nome.localeCompare(b.nome);
-        }
-    });
+        return products.filter(product => {
+            const term = normalizeString(debouncedSearchTerm);
+            const stopWords = ['de', 'da', 'do', 'e', 'para', 'com', 'em', 'um', 'uma'];
+            const tokens = term.split(/\s+/).filter(t => t.length > 0 && !stopWords.includes(t));
+            const combined = `${normalizeString(product.nome)} ${normalizeString(product.descricao)} ${normalizeString(getSearchableAvailabilityText(product))}`;
+            const matchSearch = !term || combined.includes(term) || (tokens.length > 0 && tokens.every(token => combined.includes(token)));
+
+            const matchCategory = selectedCategory ? product.categoria_id === selectedCategory : true;
+            const matchPrice = getPrecoFinal(product) >= priceRange[0] && getPrecoFinal(product) <= priceRange[1];
+            const matchStock = !inStockOnly || product.em_estoque;
+            const matchDiscount = !hasDiscountOnly || isPromoActiveSafe(product);
+
+            return matchSearch && matchCategory && matchPrice && matchStock && matchDiscount;
+        }).sort((a, b) => {
+            if (sortType === 'menor-preco') {
+                return getPrecoFinal(a) - getPrecoFinal(b);
+            } else if (sortType === 'maior-preco') {
+                return getPrecoFinal(b) - getPrecoFinal(a);
+            } else if (sortType === 'az') {
+                return a.nome.localeCompare(b.nome);
+            } else if (sortType === 'za') {
+                return b.nome.localeCompare(a.nome);
+            } else {
+                const aHasPromo = isPromoActiveSafe(a);
+                const bHasPromo = isPromoActiveSafe(b);
+
+                if (aHasPromo && !bHasPromo) return -1;
+                if (!aHasPromo && bHasPromo) return 1;
+
+                if (nowMs !== null) {
+                    const limitMs = nowMs - diasNovo * 24 * 60 * 60 * 1000;
+                    const aTime = a.created_at ? new Date(a.created_at).getTime() : NaN;
+                    const bTime = b.created_at ? new Date(b.created_at).getTime() : NaN;
+                    const aNew = !Number.isNaN(aTime) && aTime > limitMs;
+                    const bNew = !Number.isNaN(bTime) && bTime > limitMs;
+
+                    if (aNew && !bNew) return -1;
+                    if (!aNew && bNew) return 1;
+                }
+
+                return a.nome.localeCompare(b.nome);
+            }
+        });
+    }, [products, debouncedSearchTerm, selectedCategory, priceRange, inStockOnly, hasDiscountOnly, sortType, nowMs, diasNovo, isPromoActiveSafe]);
 
     const activeFilterCount = [
         searchTerm.trim() ? 1 : 0,
@@ -182,9 +209,6 @@ export default function HomeContent({ initialProducts, categories, diasNovo }: H
 
     const handleSearchChange = (value: string) => {
         setSearchTerm(value);
-        if (value.trim()) {
-            trackSearchQuery(value.trim(), products.length);
-        }
     };
 
     return (
@@ -223,6 +247,7 @@ export default function HomeContent({ initialProducts, categories, diasNovo }: H
                 hasMore={hasMore && searchTerm === '' && selectedCategory === null}
                 loadingMore={loadingMore}
                 onLoadMore={handleLoadMore}
+                initialActivePromoIds={initialActivePromoIds}
             />
 
             <PersonalizedRecommendations products={products} diasNovo={diasNovo} onQuickView={handleQuickView} />
@@ -251,6 +276,15 @@ export default function HomeContent({ initialProducts, categories, diasNovo }: H
                 <p style={{ color: '#ccc', lineHeight: '1.6' }}>
                     Pronto para elevar o nível da sua solda? Fale conosco pelo WhatsApp para um atendimento rápido, sanar dúvidas técnicas sobre bocais e bicos, ou para encomendar sua máscara personalizada exclusiva.
                 </p>
+                <a
+                    href={buildWhatsAppUrl('Olá! Vim pela Loja Gringa Style e gostaria de tirar uma dúvida.')}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn"
+                    style={{ marginTop: '16px' }}
+                >
+                    Falar no WhatsApp
+                </a>
             </section>
 
             {isPurchaseModalOpen && (

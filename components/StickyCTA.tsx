@@ -4,8 +4,13 @@ import { useState, useEffect } from 'react';
 import { Product } from '@/types';
 import { isProductPromoActive } from '@/lib/checkout-pricing';
 
-export default function StickyCTA({ product }: { product: Product }) {
+export default function StickyCTA({ product, isPromo }: { product: Product; isPromo?: boolean }) {
     const [isVisible, setIsVisible] = useState(false);
+    const [nowMs, setNowMs] = useState<number | null>(null);
+
+    useEffect(() => {
+        setNowMs(Date.now());
+    }, []);
 
     const handleBuy = () => {
         const buyBtn = document.querySelector('.btn-adicionar') as HTMLElement;
@@ -18,22 +23,25 @@ export default function StickyCTA({ product }: { product: Product }) {
     };
 
     useEffect(() => {
-        const handleScroll = () => {
-            const buyButton = document.querySelector('.btn-adicionar');
-            if (buyButton) {
-                const rect = buyButton.getBoundingClientRect();
-                // Show if button is above the viewport (scrolled past)
-                setIsVisible(rect.bottom < 0);
-            }
-        };
+        const buyButton = document.querySelector('.btn-adicionar');
+        if (!buyButton || typeof IntersectionObserver === 'undefined') return;
 
-        window.addEventListener('scroll', handleScroll);
-        return () => window.removeEventListener('scroll', handleScroll);
-    }, []);
+        const observer = new IntersectionObserver(
+            ([entry]) => {
+                setIsVisible(!entry.isIntersecting && entry.boundingClientRect.top < 0);
+            },
+            { threshold: 0 }
+        );
+
+        observer.observe(buyButton);
+        return () => observer.disconnect();
+    }, [product.id, product.em_estoque]);
 
     if (!isVisible || !product.em_estoque) return null;
 
-    const hasPromo = isProductPromoActive(product);
+    const hasPromo = nowMs !== null
+        ? isProductPromoActive(product, nowMs)
+        : (isPromo ?? (!product.inicio_promocao && !product.fim_promocao && isProductPromoActive(product, 0)));
     const precoFinal = (hasPromo && product.preco_promocional) ? product.preco_promocional : product.preco;
 
     return (

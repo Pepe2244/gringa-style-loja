@@ -20,7 +20,6 @@ const LEGACY_SLUG_MAP: Record<string, string> = {
     'mascara-de-solda-personalizada-gringa-style-couro-legitimo-e-alta-performance': 'mascara-de-solda-personalizada-gringa-style-couro-legitimo-alta-performance',
     'mscara-de-solda-gringa-style---croco-green--sand': 'mascara-de-solda-gringa-style-linha-sand-croco',
     'mascara-de-solda-gringa-style-croco-green-sand': 'mascara-de-solda-gringa-style-linha-sand-croco',
-    'botina-miura-premium-em-couro-nobuck---conforto-ttico-e-resistncia-extrema': 'botina-miura-premium-em-couro-nobuck-conforto-tatico-e-resistencia-extrema',
     '8-bon-gringa-style-aba-curva': 'bone-gringa-style-aba-curva',
     '12-bon-snapback-gringa-style---bordado-3d-em-alto-relevo': 'bone-snapback-gringa-style-bordado-3d-em-alto-relevo',
 };

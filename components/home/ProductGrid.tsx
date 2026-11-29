@@ -14,6 +14,7 @@ interface ProductGridProps {
     onLoadMore?: () => void;
     compact?: boolean;
     id?: string;
+    initialActivePromoIds?: number[];
 }
 
 export default function ProductGrid({
@@ -26,6 +27,7 @@ export default function ProductGrid({
     onLoadMore,
     compact = false,
     id = 'vitrine-produtos',
+    initialActivePromoIds,
 }: ProductGridProps) {
     return (
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%' }}>
@@ -59,6 +61,7 @@ export default function ProductGrid({
                             diasNovo={diasNovo}
                             onQuickView={onQuickView}
                             priority={index === 0}
+                            initialIsPromo={initialActivePromoIds ? initialActivePromoIds.includes(product.id) : undefined}
                         />
                     ))
                 )}

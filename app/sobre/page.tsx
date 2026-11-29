@@ -135,22 +135,27 @@ export default function SobrePage() {
                     </p>
                 </div>
 
-                <div style={{ backgroundColor: '#111', padding: '40px', borderRadius: '15px', border: '1px solid #333' }}>
-                    <h2 className="titulo-secao" style={{ fontSize: '2.5rem', textAlign: 'center' }}>O Que Nossos Clientes Dizem</h2>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '20px' }}>
-                        <blockquote style={{ borderLeft: '4px solid var(--cor-destaque)', paddingLeft: '20px', color: '#ccc', fontStyle: 'italic' }}>
-                            &quot;A máscara Gringa Style mudou meu jogo na oficina. Estilo top e proteção impecável!&quot;<br/>
-                            <cite style={{ color: 'var(--cor-destaque)', fontWeight: 'bold' }}>— João, Soldador Profissional</cite>
-                        </blockquote>
-                        <blockquote style={{ borderLeft: '4px solid var(--cor-destaque)', paddingLeft: '20px', color: '#ccc', fontStyle: 'italic' }}>
-                            &quot;Finalmente um equipamento que combina funcionalidade e atitude. Recomendo!&quot;<br/>
-                            <cite style={{ color: 'var(--cor-destaque)', fontWeight: 'bold' }}>— Maria, Técnica em Solda</cite>
-                        </blockquote>
-                        <blockquote style={{ borderLeft: '4px solid var(--cor-destaque)', paddingLeft: '20px', color: '#ccc', fontStyle: 'italic' }}>
-                            &quot;Qualidade excepcional e design único. Orgulho de usar!&quot;<br/>
-                            <cite style={{ color: 'var(--cor-destaque)', fontWeight: 'bold' }}>— Pedro, Empreendedor</cite>
-                        </blockquote>
-                    </div>
+                <div style={{ backgroundColor: '#111', padding: '40px', borderRadius: '15px', border: '1px solid #333', textAlign: 'center' }}>
+                    <h2 className="titulo-secao" style={{ fontSize: '2.5rem', textAlign: 'center' }}>Comunidade Gringa Style na Prática</h2>
+                    <p style={{ marginBottom: '24px', color: '#ccc', lineHeight: '1.8', fontSize: '1.1rem', maxWidth: '720px', marginLeft: 'auto', marginRight: 'auto' }}>
+                        Bastidores de oficina, projetos reais em soldagem TIG/MIG, máscaras personalizadas em uso diário e feedbacks enviados diretamente por quem vive a profissão são publicados no nosso perfil oficial no Instagram.
+                    </p>
+                    <a
+                        href="https://www.instagram.com/gringastyle_br"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{
+                            display: 'inline-block',
+                            border: '2px solid var(--cor-destaque)',
+                            color: 'var(--cor-destaque)',
+                            padding: '12px 24px',
+                            borderRadius: '10px',
+                            fontWeight: 'bold',
+                            textDecoration: 'none',
+                        }}
+                    >
+                        Ver @gringastyle_br no Instagram
+                    </a>
                 </div>
 
                 <div style={{ textAlign: 'center', marginTop: '40px' }}>

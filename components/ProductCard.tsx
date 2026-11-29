@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
+import { useRouter } from 'next/navigation';
 import { Product } from '@/types';
 import { isProductPromoActive } from '@/lib/checkout-pricing';
 import { getProxiedImageUrl } from '@/utils/imageUrl';
@@ -19,6 +20,7 @@ interface ProductCardProps {
     diasNovo: number;
     onQuickView: (product: Product) => void;
     priority?: boolean;
+    initialIsPromo?: boolean;
 }
 
 const resolveMediaUrl = (path: string | unknown) => {
@@ -27,7 +29,8 @@ const resolveMediaUrl = (path: string | unknown) => {
     return getProxiedImageUrl(buildStorageUrl(path));
 };
 
-export default function ProductCard({ product, diasNovo, onQuickView, priority = false }: ProductCardProps) {
+export default function ProductCard({ product, diasNovo, onQuickView, priority = false, initialIsPromo }: ProductCardProps) {
+    const router = useRouter();
     const [currentImageIndex, setCurrentImageIndex] = useState(0);
     const [isHovered, setIsHovered] = useState(false);
     const [isMobile, setIsMobile] = useState(false);
@@ -55,8 +58,9 @@ export default function ProductCard({ product, diasNovo, onQuickView, priority =
     const displayImages = imageUrls.length > 0 ? imageUrls : ['/imagens/logo_gringa_style.png'];
 
     useEffect(() => {
+        const mobileQuery = window.matchMedia('(max-width: 768px)');
         const checkMobile = () => {
-            setIsMobile(window.innerWidth <= 768);
+            setIsMobile(mobileQuery.matches);
         };
         const motionPreference = window.matchMedia('(prefers-reduced-motion: reduce)');
         const updateMotionPreference = () => setPrefersReducedMotion(motionPreference.matches);
@@ -64,10 +68,10 @@ export default function ProductCard({ product, diasNovo, onQuickView, priority =
         checkMobile();
         updateMotionPreference();
         setNowMs(Date.now());
-        window.addEventListener('resize', checkMobile);
+        mobileQuery.addEventListener('change', checkMobile);
         motionPreference.addEventListener('change', updateMotionPreference);
         return () => {
-            window.removeEventListener('resize', checkMobile);
+            mobileQuery.removeEventListener('change', checkMobile);
             motionPreference.removeEventListener('change', updateMotionPreference);
         };
     }, []);
@@ -88,7 +92,9 @@ export default function ProductCard({ product, diasNovo, onQuickView, priority =
 
     if (!product) return null;
 
-    const isPromo = isProductPromoActive(product, nowMs ?? undefined);
+    const isPromo = nowMs !== null
+        ? isProductPromoActive(product, nowMs)
+        : (initialIsPromo ?? (!product.inicio_promocao && !product.fim_promocao && isProductPromoActive(product, 0)));
     const precoOriginal = product.preco || 0;
     const precoFinal = (isPromo && product.preco_promocional && product.preco_promocional > 0 && product.preco_promocional < precoOriginal)
         ? product.preco_promocional
@@ -117,9 +123,12 @@ export default function ProductCard({ product, diasNovo, onQuickView, priority =
             lastPointerTypeRef.current === 'pen' ||
             isMobile ||
             (typeof window !== 'undefined' && window.matchMedia('(hover: none)').matches);
-        if (isTouchInteraction) {
-            setIsHovered((prev) => !prev);
+        if (isTouchInteraction && !isHovered) {
+            setIsHovered(true);
+            return;
         }
+        trackPurchaseIntent(product.id, productName, 'buy_now');
+        router.push(`/produto/${productSlug}`);
     };
 
     return (
@@ -163,7 +172,7 @@ export default function ProductCard({ product, diasNovo, onQuickView, priority =
                     lastPointerTypeRef.current = e.pointerType || 'mouse';
                 }}
                 onClick={handleCardImageClick}
-                style={{ cursor: isMobile ? 'pointer' : 'default' }}
+                style={{ cursor: 'pointer' }}
             >
                 {shouldShowVideo ? (
                     <video
@@ -194,7 +203,13 @@ export default function ProductCard({ product, diasNovo, onQuickView, priority =
 
             <div className="produto-info">
                 <h2 style={{ fontFamily: 'var(--fonte-titulos)', fontSize: '24px', color: 'var(--cor-destaque)', marginBottom: '5px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                    {productName}
+                    <Link
+                        href={`/produto/${productSlug}`}
+                        style={{ color: 'inherit', textDecoration: 'none' }}
+                        onClick={() => trackPurchaseIntent(product.id, productName, 'buy_now')}
+                    >
+                        {productName}
+                    </Link>
                 </h2>
                 {isPromo ? (
                     <p className="preco">

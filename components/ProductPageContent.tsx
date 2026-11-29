@@ -54,9 +54,17 @@ interface ProductPageContentProps {
     id: number;
     initialProduct?: Product | null;
     initialRelatedProducts?: Product[];
+    initialIsPromo?: boolean;
+    categoryName?: string | null;
 }
 
-export default function ProductPageContent({ id, initialProduct, initialRelatedProducts }: ProductPageContentProps) {
+export default function ProductPageContent({
+    id,
+    initialProduct,
+    initialRelatedProducts,
+    initialIsPromo,
+    categoryName,
+}: ProductPageContentProps) {
     const { showToast } = useToast();
     const addRecentlyViewed = useRecentlyViewedStore(state => state.addView);
     const { trackProductView, trackAddToCart, trackEvent } = useAnalytics();
@@ -69,6 +77,12 @@ export default function ProductPageContent({ id, initialProduct, initialRelatedP
     const [currentImageIndex, setCurrentImageIndex] = useState(0);
     const [isDescExpanded, setIsDescExpanded] = useState(false);
     const [showAllThumbs, setShowAllThumbs] = useState(false);
+    const [nowMs, setNowMs] = useState<number | null>(null);
+    const [isZoomOpen, setIsZoomOpen] = useState(false);
+
+    useEffect(() => {
+        setNowMs(Date.now());
+    }, []);
 
     useEffect(() => {
         // Carrega miniaturas secundárias somente após a medição crítica do LCP inicial
@@ -144,18 +158,30 @@ export default function ProductPageContent({ id, initialProduct, initialRelatedP
             fetchProduct(id);
         } else if (initialProduct) {
             setupProductState(initialProduct);
-            if (!initialRelatedProducts || initialRelatedProducts.length === 0) {
+            if (initialRelatedProducts === undefined) {
                 fetchRelatedProducts(initialProduct);
             }
             setLoading(false);
             addRecentlyViewed(initialProduct);
         }
-        loadCategories();
-    }, [id, initialProduct, initialRelatedProducts, addRecentlyViewed, fetchProduct, setupProductState, fetchRelatedProducts, loadCategories]);
+        if (categoryName === undefined) {
+            loadCategories();
+        }
+    }, [id, initialProduct, initialRelatedProducts, categoryName, addRecentlyViewed, fetchProduct, setupProductState, fetchRelatedProducts, loadCategories]);
+
+    const checkPromo = useCallback((p: Product, fallbackPromo?: boolean) => {
+        if (nowMs !== null) {
+            return isProductPromoActive(p, nowMs);
+        }
+        if (fallbackPromo !== undefined) {
+            return fallbackPromo;
+        }
+        return !p.inicio_promocao && !p.fim_promocao && isProductPromoActive(p, 0);
+    }, [nowMs]);
 
     useEffect(() => {
         if (product) {
-            const isPromo = isProductPromoActive(product);
+            const isPromo = checkPromo(product, initialIsPromo);
             const price = (isPromo && product.preco_promocional) ? product.preco_promocional : product.preco;
             trackProductView(
                 String(product.id),
@@ -164,12 +190,12 @@ export default function ProductPageContent({ id, initialProduct, initialRelatedP
                 price
             );
         }
-    }, [product, trackProductView]);
+    }, [product, initialIsPromo, checkPromo, trackProductView]);
 
     const addItem = useCartStore((state: CartState) => state.addItem);
 
     const getDisplayedPrice = (p: Product, method: string) => {
-        const promoActive = isProductPromoActive(p);
+        const promoActive = checkPromo(p, p.id === product?.id ? initialIsPromo : undefined);
         const promoPrice = (promoActive && p.preco_promocional && p.preco_promocional > 0 && p.preco_promocional < p.preco)
             ? p.preco_promocional
             : p.preco;
@@ -294,9 +320,9 @@ export default function ProductPageContent({ id, initialProduct, initialRelatedP
     const fallbackImage = '/imagens/logo_gringa_style.png';
 
     const MAX_DESC_LENGTH = 150;
-    const isLongDescription = product.descricao && product.descricao.length > MAX_DESC_LENGTH;
+    const isLongDescription = Boolean(product.descricao && product.descricao.length > MAX_DESC_LENGTH);
 
-    const isPromo = isProductPromoActive(product);
+    const isPromo = checkPromo(product, initialIsPromo);
     const cardPrice = (isPromo && product.preco_promocional && product.preco_promocional > 0 && product.preco_promocional < product.preco)
         ? product.preco_promocional
         : product.preco;
@@ -306,6 +332,7 @@ export default function ProductPageContent({ id, initialProduct, initialRelatedP
     const descontoPercentual = bestPrice < product.preco
         ? Math.round(((product.preco - bestPrice) / product.preco) * 100)
         : 0;
+    const resolvedCategoryName = categoryName ?? (product.categoria_id ? categories?.find((c: any) => c.id === product.categoria_id)?.nome : null);
 
     return (
         <div className="container produto-page-container">
@@ -315,7 +342,7 @@ export default function ProductPageContent({ id, initialProduct, initialRelatedP
                 <Breadcrumbs
                     items={[
                         {
-                            label: product.categoria_id ? categories?.find((c: any) => c.id === product.categoria_id)?.nome || 'Produtos' : 'Produtos',
+                            label: resolvedCategoryName || 'Produtos',
                             href: product.categoria_id ? `/categoria/${product.categoria_id}` : '/loja'
                         },
                         { label: product.nome }
@@ -360,6 +387,16 @@ export default function ProductPageContent({ id, initialProduct, initialRelatedP
                                     sizes="(max-width: 768px) 100vw, 600px"
                                     draggable={false}
                                     style={{ objectFit: 'contain', cursor: 'zoom-in' }}
+                                    onClick={() => {
+                                        setIsZoomOpen(true);
+                                        trackEvent({
+                                            event: 'image_zoom',
+                                            category: 'engagement',
+                                            action: 'zoom',
+                                            label: String(product.id),
+                                            value: currentImageIndex
+                                        });
+                                    }}
                                     priority={true}
                                     loading="eager"
                                     fetchPriority="high"
@@ -371,6 +408,8 @@ export default function ProductPageContent({ id, initialProduct, initialRelatedP
                                     alt={product.nome}
                                     imageIndex={currentImageIndex}
                                     productId={product.id}
+                                    isOpen={isZoomOpen}
+                                    onOpenChange={setIsZoomOpen}
                                 />
                             </div>
                         )}
@@ -540,25 +579,45 @@ export default function ProductPageContent({ id, initialProduct, initialRelatedP
                         </h3>
 
                         <div style={{ color: '#bbb', lineHeight: '1.7', fontSize: '0.95rem' }}>
-                            {isLongDescription && !isDescExpanded ? (
+                            {product.descricao && (
                                 <>
-                                    <p>{product.descricao?.substring(0, MAX_DESC_LENGTH)}...</p>
-                                    <button
-                                        onClick={() => setIsDescExpanded(true)}
-                                        style={{ background: 'none', border: 'none', color: 'var(--cor-destaque)', fontWeight: 'bold', cursor: 'pointer', padding: '10px 0', display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.95rem' }}
+                                    <p
+                                        style={
+                                            isLongDescription && !isDescExpanded
+                                                ? {
+                                                      whiteSpace: 'pre-line',
+                                                      display: '-webkit-box',
+                                                      WebkitLineClamp: 4,
+                                                      WebkitBoxOrient: 'vertical',
+                                                      overflow: 'hidden',
+                                                      margin: 0,
+                                                  }
+                                                : { whiteSpace: 'pre-wrap', margin: 0 }
+                                        }
                                     >
-                                        Ler descrição completa <ChevronDown size={16} />
-                                    </button>
-                                </>
-                            ) : (
-                                <>
-                                    <p style={{ whiteSpace: 'pre-wrap' }}>{product.descricao}</p>
+                                        {product.descricao}
+                                    </p>
                                     {isLongDescription && (
                                         <button
-                                            onClick={() => setIsDescExpanded(false)}
-                                            style={{ background: 'none', border: 'none', color: '#888', fontWeight: 'bold', cursor: 'pointer', padding: '10px 0 0', display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.95rem' }}
+                                            onClick={() => setIsDescExpanded((prev) => !prev)}
+                                            style={{
+                                                background: 'none',
+                                                border: 'none',
+                                                color: isDescExpanded ? '#888' : 'var(--cor-destaque)',
+                                                fontWeight: 'bold',
+                                                cursor: 'pointer',
+                                                padding: isDescExpanded ? '10px 0 0' : '10px 0',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: '5px',
+                                                fontSize: '0.95rem',
+                                            }}
                                         >
-                                            Ocultar descrição <ChevronUp size={16} />
+                                            {isDescExpanded ? (
+                                                <>Ocultar descrição <ChevronUp size={16} /></>
+                                            ) : (
+                                                <>Ler descrição completa <ChevronDown size={16} /></>
+                                            )}
                                         </button>
                                     )}
                                 </>
@@ -705,25 +764,45 @@ export default function ProductPageContent({ id, initialProduct, initialRelatedP
                         </h3>
 
                         <div style={{ color: '#bbb', lineHeight: '1.6', fontSize: '0.95rem' }}>
-                            {isLongDescription && !isDescExpanded ? (
+                            {product.descricao && (
                                 <>
-                                    <p>{product.descricao?.substring(0, MAX_DESC_LENGTH)}...</p>
-                                    <button
-                                        onClick={() => setIsDescExpanded(true)}
-                                        style={{ background: 'none', border: 'none', color: 'var(--cor-destaque)', fontWeight: 'bold', cursor: 'pointer', padding: '10px 0', display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.95rem' }}
+                                    <p
+                                        style={
+                                            isLongDescription && !isDescExpanded
+                                                ? {
+                                                      whiteSpace: 'pre-line',
+                                                      display: '-webkit-box',
+                                                      WebkitLineClamp: 4,
+                                                      WebkitBoxOrient: 'vertical',
+                                                      overflow: 'hidden',
+                                                      margin: 0,
+                                                  }
+                                                : { whiteSpace: 'pre-wrap', margin: 0 }
+                                        }
                                     >
-                                        Ler descrição completa <ChevronDown size={16} />
-                                    </button>
-                                </>
-                            ) : (
-                                <>
-                                    <p style={{ whiteSpace: 'pre-wrap' }}>{product.descricao}</p>
+                                        {product.descricao}
+                                    </p>
                                     {isLongDescription && (
                                         <button
-                                            onClick={() => setIsDescExpanded(false)}
-                                            style={{ background: 'none', border: 'none', color: '#888', fontWeight: 'bold', cursor: 'pointer', padding: '10px 0 0', display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.95rem' }}
+                                            onClick={() => setIsDescExpanded((prev) => !prev)}
+                                            style={{
+                                                background: 'none',
+                                                border: 'none',
+                                                color: isDescExpanded ? '#888' : 'var(--cor-destaque)',
+                                                fontWeight: 'bold',
+                                                cursor: 'pointer',
+                                                padding: isDescExpanded ? '10px 0 0' : '10px 0',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: '5px',
+                                                fontSize: '0.95rem',
+                                            }}
                                         >
-                                            Ocultar descrição <ChevronUp size={16} />
+                                            {isDescExpanded ? (
+                                                <>Ocultar descrição <ChevronUp size={16} /></>
+                                            ) : (
+                                                <>Ler descrição completa <ChevronDown size={16} /></>
+                                            )}
                                         </button>
                                     )}
                                 </>
@@ -769,7 +848,7 @@ export default function ProductPageContent({ id, initialProduct, initialRelatedP
                                     </div>
                                     <h3 style={{ fontSize: '0.95rem', margin: '0 0 10px 0', color: '#eee', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{rel.nome}</h3>
                                     <p style={{ color: 'var(--cor-destaque)', fontWeight: 'bold', fontSize: '1.1rem', margin: 0 }}>
-                                        R$ {((isProductPromoActive(rel) && rel.preco_promocional ? rel.preco_promocional : rel.preco)).toFixed(2).replace('.', ',')}
+                                        R$ {((checkPromo(rel) && rel.preco_promocional ? rel.preco_promocional : rel.preco)).toFixed(2).replace('.', ',')}
                                     </p>
                                 </Link>
                             );
@@ -787,7 +866,7 @@ export default function ProductPageContent({ id, initialProduct, initialRelatedP
                 />
             )}
 
-            {product && <StickyCTA product={product} />}
+            {product && <StickyCTA product={product} isPromo={isPromo} />}
 
             <style dangerouslySetInnerHTML={{
                 __html: `

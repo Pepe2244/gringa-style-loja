@@ -6,7 +6,7 @@ import { notFound, permanentRedirect } from 'next/navigation';
 import { buildCanonicalUrl } from '@/lib/site-config';
 import { resolveAbsoluteUrl, fetchProductBySlugOrId, getCachedCategories, getCachedRelatedProducts } from '@/lib/product-service';
 import { getCanonicalProductSlug } from '@/utils/slugify';
-import { isProntaEntrega } from '@/utils/productAvailability';
+import { isProntaEntrega, stripAvailabilityTags } from '@/utils/productAvailability';
 import { isProductPromoActive } from '@/lib/checkout-pricing';
 
 function getProductMediaUrls(product: any): string[] {
@@ -27,7 +27,10 @@ function truncateAtWord(text: string, max = 155): string {
 // Formata o título dinamicamente para não estourar os 60 caracteres da SERP do Google
 function formatSEOTitle(nome: string, precoFormatado: string, emEstoque: boolean, prontaEntrega: boolean): string {
     const estoqueBadge = !emEstoque ? 'Indisponível' : prontaEntrega ? 'Pronta Entrega' : 'Sob Encomenda';
-    const nomeLimpo = nome.split('---')[0].trim();
+    const nomeLimpo = nome
+        .split('---')[0]
+        .replace(/\s*[|\-–—]\s*gringa\s+style\s*$/i, '')
+        .trim();
 
     if (!emEstoque) {
         const unavailableWithBadge = `${nomeLimpo} | ${estoqueBadge} | Gringa Style`;
@@ -102,6 +105,28 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
     const title = formatSEOTitle(product.nome, precoFormatado, emEstoque, prontaEntrega);
 
+    const categories = await getCachedCategories().catch(() => []);
+    const dynamicCategory = product.categoria_id
+        ? categories.find((c: any) => Number(c.id) === Number(product.categoria_id))
+        : null;
+    const categoryName = dynamicCategory?.nome || (product.categoria_id ? CATEGORY_NAMES[product.categoria_id] : null);
+    const userTags = stripAvailabilityTags(Array.isArray(product.tags) ? product.tags : []);
+    const nomeKeywordsBase = product.nome
+        .split('---')[0]
+        .replace(/\s*[|\-–—]\s*gringa\s+style\s*$/i, '')
+        .trim();
+    const keywords = Array.from(
+        new Set(
+            [
+                nomeKeywordsBase,
+                ...(categoryName ? [categoryName] : []),
+                ...userTags,
+                'equipamento de soldador',
+                'gringa style',
+            ].filter(Boolean)
+        )
+    );
+
     // Limpa tags HTML e resumos quebrados
     const descricaoLimpa = product.descricao?.replace(/<[^>]*>?/gm, '').replace(/\s+/g, ' ').trim() || '';
     
@@ -116,17 +141,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
             absolute: title,
         },
         description,
-        keywords: [
-            product.nome,
-            'máscara de solda personalizada',
-            'fibra de vidro',
-            'solda tig',
-            'solda mig',
-            'equipamento de soldador',
-            'botina de segurança',
-            'streetwear soldador',
-            'gringa style'
-        ],
+        keywords,
         alternates: {
             canonical: productUrl,
         },
@@ -204,6 +219,7 @@ export default async function ProductPage({ params }: Props) {
     ]);
     const dynamicCategory = product.categoria_id ? categories.find((c: any) => c.id === product.categoria_id) : null;
     const categoryName = dynamicCategory?.nome || (product.categoria_id ? CATEGORY_NAMES[product.categoria_id] : null);
+    const initialIsPromo = isProductPromoActive(product);
 
     return (
         <>
@@ -238,6 +254,8 @@ export default async function ProductPage({ params }: Props) {
                 id={product.id}
                 initialProduct={product}
                 initialRelatedProducts={initialRelatedProducts}
+                initialIsPromo={initialIsPromo}
+                categoryName={categoryName}
             />
         </>
     );

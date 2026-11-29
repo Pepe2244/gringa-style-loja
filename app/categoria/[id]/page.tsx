@@ -5,11 +5,39 @@ import CategoryPageContent from '@/components/home/CategoryPageContent';
 import { notFound } from 'next/navigation';
 import { buildCanonicalUrl, siteConfig } from '@/lib/site-config';
 import { BreadcrumbSchema, CollectionPageSchema, ItemListSchema } from '@/components/SEO/StructuredData';
-import { resolveAbsoluteUrl } from '@/lib/product-service';
-
-import { isColumnMissingError } from '@/lib/product-service';
+import { resolveAbsoluteUrl, getCachedCategories, isColumnMissingError } from '@/lib/product-service';
+import { getCachedValue } from '@/lib/cache';
+import { isProductPromoActive } from '@/lib/checkout-pricing';
 
 export const revalidate = 60;
+
+async function getCachedCategoryProducts(categoryId: number): Promise<Product[]> {
+    return getCachedValue(
+        async () => {
+            let { data, error } = await supabase
+                .from('produtos')
+                .select('id, nome, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, imagens, media_urls, video, em_estoque, categoria_id, created_at, descricao, tags, variants, slug, produtos_relacionados_ids')
+                .eq('categoria_id', categoryId)
+                .order('created_at', { ascending: false });
+
+            if (error && isColumnMissingError(error)) {
+                const fallback = await supabase
+                    .from('produtos')
+                    .select('id, nome, preco, preco_promocional, preco_pix, imagens, media_urls, video, em_estoque, categoria_id, created_at, descricao, tags, variants, slug, produtos_relacionados_ids')
+                    .eq('categoria_id', categoryId)
+                    .order('created_at', { ascending: false });
+                data = fallback.data as any;
+                error = fallback.error;
+            }
+
+            if (error) throw error;
+            return (data || []) as Product[];
+        },
+        ['category-products', String(categoryId)],
+        ['produtos', 'categorias', 'loja'],
+        60
+    );
+}
 
 interface Props {
     params: Promise<{ id: string }>;
@@ -35,28 +63,26 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
         };
     }
 
-    const [categoryRes, sampleProductRes] = await Promise.all([
-        supabase
-            .from('categorias')
-            .select('nome')
-            .eq('id', categoryId)
-            .maybeSingle(),
-        supabase
-            .from('produtos')
-            .select('imagens, media_urls')
-            .eq('categoria_id', categoryId)
-            .limit(1)
-            .maybeSingle(),
+    const [categories, sampleProductRes] = await Promise.all([
+        getCachedCategories(),
+        Promise.resolve(
+            supabase
+                .from('produtos')
+                .select('imagens, media_urls')
+                .eq('categoria_id', categoryId)
+                .limit(1)
+                .maybeSingle()
+        ).catch((err) => {
+            console.warn('[CategoriaMetadata] falha ao buscar imagem de amostra:', err);
+            return { data: null, error: null };
+        }),
     ]);
 
-    if (categoryRes.error) {
-        throw categoryRes.error;
-    }
-    if (sampleProductRes.error) {
-        throw sampleProductRes.error;
+    if (sampleProductRes?.error) {
+        console.warn('[CategoriaMetadata] erro ao buscar imagem de amostra:', sampleProductRes.error);
     }
 
-    const category = categoryRes.data;
+    const category = categories.find((c: any) => Number(c.id) === categoryId);
 
     if (!category) {
         return {
@@ -116,35 +142,15 @@ export default async function CategoriaPage({ params }: Props) {
         notFound();
     }
 
-    const [categoryResult, initialProductsResult] = await Promise.all([
-        supabase.from('categorias').select('*').eq('id', categoryId).maybeSingle(),
-        supabase
-            .from('produtos')
-            .select('id, nome, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, imagens, media_urls, video, em_estoque, categoria_id, created_at, descricao, tags, variants, slug, produtos_relacionados_ids')
-            .eq('categoria_id', categoryId)
-            .order('created_at', { ascending: false }),
+    const [categories, products] = await Promise.all([
+        getCachedCategories(),
+        getCachedCategoryProducts(categoryId),
     ]);
 
-    let productsResult = initialProductsResult;
-    if (productsResult.error && isColumnMissingError(productsResult.error)) {
-        productsResult = (await supabase
-            .from('produtos')
-            .select('id, nome, preco, preco_promocional, preco_pix, imagens, media_urls, video, em_estoque, categoria_id, created_at, descricao, tags, variants, slug, produtos_relacionados_ids')
-            .eq('categoria_id', categoryId)
-            .order('created_at', { ascending: false })) as any;
-    }
-
-    if (categoryResult.error) {
-        throw categoryResult.error;
-    }
-    if (productsResult.error) {
-        throw productsResult.error;
-    }
-
-    const category = categoryResult.data as Category | null;
+    const category = categories.find((c: any) => Number(c.id) === categoryId) as Category | undefined;
     if (!category) notFound();
 
-    const products = (productsResult.data || []) as Product[];
+    const activePromoIds = products.filter((p) => isProductPromoActive(p)).map((p) => p.id);
     const canonicalUrl = buildCanonicalUrl(`/categoria/${id}`);
     const schemaProducts = products.map((p) => ({
         id: p.id,
@@ -180,7 +186,7 @@ export default async function CategoriaPage({ params }: Props) {
                 url: canonicalUrl,
                 products: schemaProducts,
             }} />
-            <CategoryPageContent category={category} products={products} />
+            <CategoryPageContent category={category} products={products} initialActivePromoIds={activePromoIds} />
         </>
     );
 }

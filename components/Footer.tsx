@@ -162,7 +162,6 @@ export default function Footer() {
                     <p><Link href="/categoria/7">Acessórios e Tochas TIG</Link></p>
                     <p><Link href="/categoria/4">Camisas e Vestuário</Link></p>
                     <p><Link href="/categoria/5">Bonés</Link></p>
-                    <p><Link href="/categoria/8">Kits Completos</Link></p>
                 </div>
                 
                 <div className="rodape-coluna">

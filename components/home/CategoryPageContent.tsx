@@ -11,9 +11,10 @@ const DirectPurchaseModal = dynamic(() => import('@/components/modals/DirectPurc
 interface CategoryPageContentProps {
     category: Category;
     products: Product[];
+    initialActivePromoIds?: number[];
 }
 
-export default function CategoryPageContent({ category, products }: CategoryPageContentProps) {
+export default function CategoryPageContent({ category, products, initialActivePromoIds }: CategoryPageContentProps) {
     const categoryName = category.nome;
     const introText = getCategoryIntro(categoryName);
     const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -47,6 +48,7 @@ export default function CategoryPageContent({ category, products }: CategoryPage
                 hasMore={false}
                 loadingMore={false}
                 onLoadMore={() => {}}
+                initialActivePromoIds={initialActivePromoIds}
             />
 
             <section style={{ marginTop: '60px', padding: '40px', backgroundColor: 'rgba(17,17,17,0.7)', borderRadius: '10px', border: '1px solid #333' }}>

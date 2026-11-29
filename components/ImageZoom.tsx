@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, ZoomIn } from 'lucide-react';
 import Image from 'next/image';
@@ -11,10 +11,18 @@ interface ImageZoomProps {
     alt: string;
     imageIndex?: number;
     productId?: number;
+    isOpen?: boolean;
+    onOpenChange?: (open: boolean) => void;
 }
 
-export default function ImageZoom({ src, alt, imageIndex = 0, productId }: ImageZoomProps) {
-    const [isZoomed, setIsZoomed] = useState(false);
+export default function ImageZoom({ src, alt, imageIndex = 0, productId, isOpen, onOpenChange }: ImageZoomProps) {
+    const [internalZoomed, setInternalZoomed] = useState(false);
+    const isZoomed = isOpen ?? internalZoomed;
+
+    const setIsZoomed = useCallback((nextOpen: boolean) => {
+        setInternalZoomed(nextOpen);
+        onOpenChange?.(nextOpen);
+    }, [onOpenChange]);
 
     useEffect(() => {
         if (!isZoomed) return;
@@ -25,7 +33,7 @@ export default function ImageZoom({ src, alt, imageIndex = 0, productId }: Image
         };
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [isZoomed]);
+    }, [isZoomed, setIsZoomed]);
 
     const handleZoomClick = () => {
         setIsZoomed(true);
