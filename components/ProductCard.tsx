@@ -9,7 +9,7 @@ import { isProductPromoActive } from '@/lib/checkout-pricing';
 import { getProxiedImageUrl } from '@/utils/imageUrl';
 import { buildStorageUrl, buildWhatsAppUrl } from '@/lib/site-config';
 import { getCanonicalProductSlug } from '@/utils/slugify';
-import { trackPurchaseIntent } from '@/utils/analytics';
+import { trackPurchaseIntent, trackSelectItem } from '@/utils/analytics';
 import { isProntaEntrega } from '@/utils/productAvailability';
 import WishlistButton from '@/components/WishlistButton';
 
@@ -21,6 +21,7 @@ interface ProductCardProps {
     onQuickView: (product: Product) => void;
     priority?: boolean;
     initialIsPromo?: boolean;
+    nowMsProp?: number | null;
 }
 
 const resolveMediaUrl = (path: string | unknown) => {
@@ -29,13 +30,13 @@ const resolveMediaUrl = (path: string | unknown) => {
     return getProxiedImageUrl(buildStorageUrl(path));
 };
 
-export default function ProductCard({ product, diasNovo, onQuickView, priority = false, initialIsPromo }: ProductCardProps) {
+export default function ProductCard({ product, diasNovo, onQuickView, priority = false, initialIsPromo, nowMsProp }: ProductCardProps) {
     const router = useRouter();
     const [currentImageIndex, setCurrentImageIndex] = useState(0);
     const [isHovered, setIsHovered] = useState(false);
     const [isMobile, setIsMobile] = useState(false);
     const [prefersReducedMotion, setPrefersReducedMotion] = useState(true);
-    const [nowMs, setNowMs] = useState<number | null>(null);
+    const [localNowMs, setLocalNowMs] = useState<number | null>(null);
     const lastPointerTypeRef = useRef<string>('mouse');
 
     // Acesso seguro às propriedades do produto
@@ -67,7 +68,6 @@ export default function ProductCard({ product, diasNovo, onQuickView, priority =
 
         checkMobile();
         updateMotionPreference();
-        setNowMs(Date.now());
         mobileQuery.addEventListener('change', checkMobile);
         motionPreference.addEventListener('change', updateMotionPreference);
         return () => {
@@ -75,6 +75,15 @@ export default function ProductCard({ product, diasNovo, onQuickView, priority =
             motionPreference.removeEventListener('change', updateMotionPreference);
         };
     }, []);
+
+    useEffect(() => {
+        if (nowMsProp !== undefined) return;
+        setLocalNowMs(Date.now());
+        const timer = setInterval(() => {
+            setLocalNowMs(Date.now());
+        }, 60_000);
+        return () => clearInterval(timer);
+    }, [nowMsProp]);
 
     useEffect(() => {
         let interval: NodeJS.Timeout;
@@ -92,8 +101,9 @@ export default function ProductCard({ product, diasNovo, onQuickView, priority =
 
     if (!product) return null;
 
-    const isPromo = nowMs !== null
-        ? isProductPromoActive(product, nowMs)
+    const effectiveNowMs = nowMsProp !== undefined ? nowMsProp : localNowMs;
+    const isPromo = effectiveNowMs !== null
+        ? isProductPromoActive(product, effectiveNowMs)
         : (initialIsPromo ?? (!product.inicio_promocao && !product.fim_promocao && isProductPromoActive(product, 0)));
     const precoOriginal = product.preco || 0;
     const precoFinal = (isPromo && product.preco_promocional && product.preco_promocional > 0 && product.preco_promocional < precoOriginal)
@@ -105,10 +115,10 @@ export default function ProductCard({ product, diasNovo, onQuickView, priority =
         : 0;
 
     const isNew = () => {
-        if (!nowMs || !product.created_at) return false;
+        if (!effectiveNowMs || !product.created_at) return false;
         const dateMs = new Date(product.created_at).getTime();
         if (Number.isNaN(dateMs)) return false;
-        const limitMs = nowMs - (diasNovo || 7) * 24 * 60 * 60 * 1000;
+        const limitMs = effectiveNowMs - (diasNovo || 7) * 24 * 60 * 60 * 1000;
         return dateMs > limitMs;
     };
 
@@ -127,7 +137,7 @@ export default function ProductCard({ product, diasNovo, onQuickView, priority =
             setIsHovered(true);
             return;
         }
-        trackPurchaseIntent(product.id, productName, 'buy_now');
+        trackSelectItem(product.id, productName, precoFinal);
         router.push(`/produto/${productSlug}`);
     };
 
@@ -206,7 +216,7 @@ export default function ProductCard({ product, diasNovo, onQuickView, priority =
                     <Link
                         href={`/produto/${productSlug}`}
                         style={{ color: 'inherit', textDecoration: 'none' }}
-                        onClick={() => trackPurchaseIntent(product.id, productName, 'buy_now')}
+                        onClick={() => trackSelectItem(product.id, productName, precoFinal)}
                     >
                         {productName}
                     </Link>
@@ -248,7 +258,7 @@ export default function ProductCard({ product, diasNovo, onQuickView, priority =
                         href={`/produto/${productSlug}`}
                         className="btn btn-secundario"
                         aria-label={`Ver detalhes do produto ${productName}`}
-                        onClick={() => trackPurchaseIntent(product.id, productName, 'buy_now')}
+                        onClick={() => trackSelectItem(product.id, productName, precoFinal)}
                     >
                         Ver Detalhes
                     </Link>

@@ -62,7 +62,7 @@ export async function GET(request: Request) {
     if (error && isColumnMissingError(error)) {
       let fallbackQuery = supabase
         .from('produtos')
-        .select('id, nome, preco, preco_promocional, preco_pix, imagens, video, em_estoque, categoria_id, created_at, descricao, tags, variants, slug, media_urls, produtos_relacionados_ids')
+        .select('*')
         .order('created_at', { ascending: false })
         .range(from, to);
       if (inStockOnly) fallbackQuery = fallbackQuery.eq('em_estoque', true);

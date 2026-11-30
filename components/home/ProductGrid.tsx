@@ -15,6 +15,7 @@ interface ProductGridProps {
     compact?: boolean;
     id?: string;
     initialActivePromoIds?: number[];
+    nowMs?: number | null;
 }
 
 export default function ProductGrid({
@@ -28,6 +29,7 @@ export default function ProductGrid({
     compact = false,
     id = 'vitrine-produtos',
     initialActivePromoIds,
+    nowMs,
 }: ProductGridProps) {
     return (
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%' }}>
@@ -62,6 +64,7 @@ export default function ProductGrid({
                             onQuickView={onQuickView}
                             priority={index === 0}
                             initialIsPromo={initialActivePromoIds ? initialActivePromoIds.includes(product.id) : undefined}
+                            nowMsProp={nowMs}
                         />
                     ))
                 )}

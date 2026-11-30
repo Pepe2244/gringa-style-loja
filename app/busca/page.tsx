@@ -120,7 +120,7 @@ function SearchPageContent() {
             if (error && isColumnMissingError(error)) {
                 let fallbackBuilder = supabase
                     .from('produtos')
-                    .select('id, nome, preco, preco_promocional, preco_pix, descricao, imagens, media_urls, video, em_estoque, categoria_id, created_at, tags, slug, variants, produtos_relacionados_ids')
+                    .select('*')
                     .limit(1000);
                 if (selectedCategory) fallbackBuilder = fallbackBuilder.eq('categoria_id', selectedCategory);
                 if (inStockOnly) fallbackBuilder = fallbackBuilder.eq('em_estoque', true);

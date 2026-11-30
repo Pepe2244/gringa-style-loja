@@ -14,6 +14,7 @@ import { getCanonicalProductSlug } from '@/utils/slugify';
 import { buildWhatsAppUrl } from '@/lib/site-config';
 import { createOrderRecord } from '@/app/actions/checkout';
 import { formatCpf, isValidCpf } from '@/lib/validation';
+import { trackBeginCheckout, trackEvent } from '@/utils/analytics';
 import { motion, AnimatePresence } from 'framer-motion';
 
 interface ShippingOption {
@@ -58,6 +59,8 @@ export default function CartPage() {
     const [loadingShipping, setLoadingShipping] = useState(false);
 
     const [paymentMethod, setPaymentMethod] = useState('PIX');
+    const hasTrackedViewCartRef = useRef(false);
+    const hasTrackedBeginCheckoutRef = useRef(false);
     const [installments, setInstallments] = useState('1x');
     const [itemToDelete, setItemToDelete] = useState<number | null>(null);
     const [focusedInput, setFocusedInput] = useState<string | null>(null);
@@ -201,26 +204,47 @@ export default function CartPage() {
     const totalCalculado = calculateTotal();
 
     useEffect(() => {
-        if (items.length > 0 && products.length > 0 && typeof window !== 'undefined' && (window as any).gtag) {
-            const currentTotal = calculateTotal();
-            const gtagItems = items.map(item => {
+        if (hasTrackedViewCartRef.current || items.length === 0 || products.length === 0 || typeof window === 'undefined') {
+            return;
+        }
+        hasTrackedViewCartRef.current = true;
+        const currentTotal = calculateTotal();
+        const gtagItems = items.map(item => {
+            const product = products.find(p => p.id === item.produto_id);
+            return {
+                item_id: item.produto_id,
+                item_name: product?.nome || 'Produto',
+                price: product ? getPrecoFinal(product) : 0,
+                quantity: item.quantidade,
+                item_variant: item.variante?.opcao
+            };
+        });
+
+        trackEvent('view_cart', {
+            currency: 'BRL',
+            value: currentTotal,
+            items: gtagItems
+        });
+    }, [products, items, calculateTotal, getPrecoFinal]);
+
+    const triggerBeginCheckoutOnce = useCallback(() => {
+        if (hasTrackedBeginCheckoutRef.current || items.length === 0 || products.length === 0) return;
+        hasTrackedBeginCheckoutRef.current = true;
+        trackBeginCheckout({
+            value: calculateTotal(),
+            label: 'checkout_carrinho',
+            items: items.map(item => {
                 const product = products.find(p => p.id === item.produto_id);
                 return {
                     item_id: item.produto_id,
                     item_name: product?.nome || 'Produto',
                     price: product ? getPrecoFinal(product) : 0,
                     quantity: item.quantidade,
-                    item_variant: item.variante?.opcao
+                    item_variant: item.variante?.opcao,
                 };
-            });
-
-            (window as any).gtag('event', 'view_cart', {
-                currency: 'BRL',
-                value: currentTotal,
-                items: gtagItems
-            });
-        }
-    }, [products, items, calculateTotal, getPrecoFinal]);
+            }),
+        });
+    }, [items, products, calculateTotal, getPrecoFinal]);
 
     const calcularFrete = async (postalCode: string, selectedCountry: string, cartItemsOverride?: CartItem[]) => {
         if (!postalCode) return;
@@ -418,6 +442,7 @@ export default function CartPage() {
 
     const handleCheckout = async () => {
         if (isCheckingOutRef.current) return;
+        triggerBeginCheckoutOnce();
 
         if (!clientName.trim()) {
             showToast('Por favor, preencha seu nome para finalizar.', 'error');
@@ -570,17 +595,6 @@ export default function CartPage() {
                     (window as any).trackAnalyticsEvent({
                         event: 'conversion',
                         category: 'ecommerce',
-                        action: 'begin_checkout',
-                        label: orderIdentifier || 'checkout_carrinho',
-                        value: finalTotal,
-                        customParameters: {
-                            currency: 'BRL',
-                            items: analyticsItems,
-                        },
-                    });
-                    (window as any).trackAnalyticsEvent({
-                        event: 'conversion',
-                        category: 'ecommerce',
                         action: 'purchase',
                         label: orderIdentifier || 'checkout_carrinho',
                         value: finalTotal,
@@ -593,11 +607,6 @@ export default function CartPage() {
                         },
                     });
                 } else if (typeof (window as any).gtag === 'function') {
-                    (window as any).gtag('event', 'begin_checkout', {
-                        currency: 'BRL',
-                        value: finalTotal,
-                        items: analyticsItems,
-                    });
                     (window as any).gtag('event', 'purchase', {
                         transaction_id: orderIdentifier,
                         currency: 'BRL',
@@ -835,7 +844,10 @@ export default function CartPage() {
                     </AnimatePresence>
                 </div>
 
-                <div style={{ flex: '1 1 350px', maxWidth: '100%', background: '#111', padding: '25px', borderRadius: '10px', border: '1px solid #333', position: 'sticky', top: '20px', boxSizing: 'border-box' }}>
+                <div
+                    onFocusCapture={triggerBeginCheckoutOnce}
+                    style={{ flex: '1 1 350px', maxWidth: '100%', background: '#111', padding: '25px', borderRadius: '10px', border: '1px solid #333', position: 'sticky', top: '20px', boxSizing: 'border-box' }}
+                >
                     
                     <div style={{ marginBottom: '15px' }}>
                         <label style={{ display: 'block', marginBottom: '5px', color: '#aaa', fontSize: '0.9rem' }}>Seu Nome Completo</label>

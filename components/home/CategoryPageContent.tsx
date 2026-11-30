@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import dynamic from 'next/dynamic';
 import { Product, Category } from '@/types';
 import ProductGrid from '@/components/home/ProductGrid';
@@ -19,6 +19,15 @@ export default function CategoryPageContent({ category, products, initialActiveP
     const introText = getCategoryIntro(categoryName);
     const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
     const [isPurchaseModalOpen, setIsPurchaseModalOpen] = useState(false);
+    const [nowMs, setNowMs] = useState<number | null>(null);
+
+    useEffect(() => {
+        setNowMs(Date.now());
+        const timer = setInterval(() => {
+            setNowMs(Date.now());
+        }, 60_000);
+        return () => clearInterval(timer);
+    }, []);
 
     const handleQuickView = (product: Product) => {
         setSelectedProduct(product);
@@ -49,6 +58,7 @@ export default function CategoryPageContent({ category, products, initialActiveP
                 loadingMore={false}
                 onLoadMore={() => {}}
                 initialActivePromoIds={initialActivePromoIds}
+                nowMs={nowMs}
             />
 
             <section style={{ marginTop: '60px', padding: '40px', backgroundColor: 'rgba(17,17,17,0.7)', borderRadius: '10px', border: '1px solid #333' }}>

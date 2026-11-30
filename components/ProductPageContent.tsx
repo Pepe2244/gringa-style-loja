@@ -26,6 +26,7 @@ import { useAnalytics } from '@/components/AdvancedAnalytics';
 import { buildStorageUrl, buildWhatsAppUrl } from '@/lib/site-config';
 import { getCanonicalProductSlug } from '@/utils/slugify';
 import { isProntaEntrega } from '@/utils/productAvailability';
+import { trackSelectItem } from '@/utils/analytics';
 
 const BLUR_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
@@ -79,9 +80,14 @@ export default function ProductPageContent({
     const [showAllThumbs, setShowAllThumbs] = useState(false);
     const [nowMs, setNowMs] = useState<number | null>(null);
     const [isZoomOpen, setIsZoomOpen] = useState(false);
+    const trackedViewProductIdRef = useRef<number | null>(null);
 
     useEffect(() => {
         setNowMs(Date.now());
+        const timer = setInterval(() => {
+            setNowMs(Date.now());
+        }, 60_000);
+        return () => clearInterval(timer);
     }, []);
 
     useEffect(() => {
@@ -180,7 +186,8 @@ export default function ProductPageContent({
     }, [nowMs]);
 
     useEffect(() => {
-        if (product) {
+        if (product && trackedViewProductIdRef.current !== product.id) {
+            trackedViewProductIdRef.current = product.id;
             const isPromo = checkPromo(product, initialIsPromo);
             const price = (isPromo && product.preco_promocional) ? product.preco_promocional : product.preco;
             trackProductView(
@@ -823,8 +830,16 @@ export default function ProductPageContent({
                             const isVideo = mediaUrl.includes('.mp4') || mediaUrl.includes('.webm') || !!rel.video;
                             const finalVideoUrl = rel.video || (isVideo ? mediaUrl : null);
 
+                            const relPrice = (checkPromo(rel) && rel.preco_promocional) ? rel.preco_promocional : rel.preco;
+
                             return (
-                                <Link key={rel.id} href={`/produto/${getCanonicalProductSlug(rel)}`} className="related-product-card" style={{ backgroundColor: '#111', borderRadius: '12px', padding: '10px', textDecoration: 'none', border: '1px solid #222', transition: 'transform 0.2s' }}>
+                                <Link
+                                    key={rel.id}
+                                    href={`/produto/${getCanonicalProductSlug(rel)}`}
+                                    className="related-product-card"
+                                    style={{ backgroundColor: '#111', borderRadius: '12px', padding: '10px', textDecoration: 'none', border: '1px solid #222', transition: 'transform 0.2s' }}
+                                    onClick={() => trackSelectItem(rel.id, rel.nome, relPrice)}
+                                >
                                     <div style={{ position: 'relative', width: '100%', aspectRatio: '1/1', borderRadius: '8px', overflow: 'hidden', marginBottom: '15px' }}>
                                         {finalVideoUrl ? (
                                             <video

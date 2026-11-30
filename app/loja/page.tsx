@@ -59,7 +59,7 @@ export default async function LojaPage() {
         if (error && isColumnMissingError(error)) {
           const fallback = await supabase
             .from('produtos')
-            .select('id, nome, preco, preco_promocional, preco_pix, imagens, video, em_estoque, categoria_id, created_at, descricao, tags, variants, slug, media_urls, produtos_relacionados_ids')
+            .select('*')
             .order('created_at', { ascending: false })
             .limit(12);
           data = fallback.data as any;

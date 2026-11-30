@@ -11,6 +11,7 @@ import { getProxiedImageUrl } from '@/utils/imageUrl';
 import { getUnitPrice } from '@/lib/checkout-pricing';
 import { createOrderRecord } from '@/app/actions/checkout';
 import { formatCpf, isValidCpf } from '@/lib/validation';
+import { trackBeginCheckout } from '@/utils/analytics';
 
 const BLUR_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
@@ -68,6 +69,7 @@ export default function DirectPurchaseModal({
     const [allowManualAddress, setAllowManualAddress] = useState(false);
 
     const isCheckingOutRef = useRef(false);
+    const hasTrackedBeginCheckoutRef = useRef(false);
     const cepAbortControllerRef = useRef<AbortController | null>(null);
     const shippingAbortControllerRef = useRef<AbortController | null>(null);
 
@@ -81,6 +83,7 @@ export default function DirectPurchaseModal({
     // Effect to reset state and handle variants when product opens
     useEffect(() => {
         if (!isOpen) {
+            hasTrackedBeginCheckoutRef.current = false;
             cepAbortControllerRef.current?.abort();
             shippingAbortControllerRef.current?.abort();
             setLoadingCep(false);
@@ -88,6 +91,31 @@ export default function DirectPurchaseModal({
             return;
         }
         if (isOpen && product) {
+            if (!hasTrackedBeginCheckoutRef.current) {
+                hasTrackedBeginCheckoutRef.current = true;
+                const initialUnitPrice = getUnitPrice(
+                    {
+                        id: product.id,
+                        preco: product.preco,
+                        preco_promocional: product.preco_promocional,
+                        preco_pix: product.preco_pix,
+                        em_estoque: product.em_estoque,
+                        inicio_promocao: product.inicio_promocao,
+                        fim_promocao: product.fim_promocao,
+                    },
+                    'pix'
+                );
+                trackBeginCheckout({
+                    value: initialUnitPrice,
+                    label: 'compra_rapida',
+                    items: [{
+                        item_id: product.id,
+                        item_name: product.nome,
+                        price: initialUnitPrice,
+                        quantity: 1,
+                    }],
+                });
+            }
             setClientName('');
             setClientCpf('');
             setPaymentMethod('PIX');
@@ -380,17 +408,6 @@ export default function DirectPurchaseModal({
                     (window as any).trackAnalyticsEvent({
                         event: 'conversion',
                         category: 'ecommerce',
-                        action: 'begin_checkout',
-                        label: orderIdentifier || 'compra_rapida',
-                        value: finalTotal,
-                        customParameters: {
-                            currency: 'BRL',
-                            items: analyticsItems,
-                        },
-                    });
-                    (window as any).trackAnalyticsEvent({
-                        event: 'conversion',
-                        category: 'ecommerce',
                         action: 'purchase',
                         label: orderIdentifier || 'compra_rapida',
                         value: finalTotal,
@@ -402,11 +419,6 @@ export default function DirectPurchaseModal({
                         },
                     });
                 } else if (typeof (window as any).gtag === 'function') {
-                    (window as any).gtag('event', 'begin_checkout', {
-                        value: finalTotal,
-                        currency: 'BRL',
-                        items: analyticsItems,
-                    });
                     (window as any).gtag('event', 'purchase', {
                         transaction_id: orderIdentifier,
                         value: finalTotal,

@@ -1,5 +1,5 @@
 'use client';
-import { useState, useEffect, Suspense } from 'react';
+import { useState, useEffect, useRef, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { Rifa } from '@/types';
 import Link from 'next/link';
@@ -28,7 +28,7 @@ function PaymentContent() {
     const { showToast } = useToast();
     const searchParams = useSearchParams();
     const participanteId = searchParams.get('participante_id');
-    
+
     const { trackEvent } = useAnalytics();
 
     const [loading, setLoading] = useState(true);
@@ -36,6 +36,7 @@ function PaymentContent() {
     const [rifa, setRifa] = useState<Rifa | null>(null);
     const [copiado, setCopiado] = useState(false);
     const [erro, setErro] = useState('');
+    const hasTrackedBeginCheckoutRef = useRef(false);
 
     const pixKey = process.env.NEXT_PUBLIC_PIX_KEY || "";
 
@@ -97,7 +98,8 @@ function PaymentContent() {
 
     // Rastreia o abandono vs início de checkout
     useEffect(() => {
-        if (participante && rifa) {
+        if (participante && rifa && !hasTrackedBeginCheckoutRef.current) {
+            hasTrackedBeginCheckoutRef.current = true;
             const total = calculateRaffleTotal(participante.numeros_escolhidos.length, rifa);
             trackEvent({
                 event: 'begin_checkout',
@@ -125,7 +127,7 @@ function PaymentContent() {
         navigator.clipboard.writeText(pixKey).then(() => {
             setCopiado(true);
             showToast('Chave PIX copiada!', 'success');
-            
+
             // Medir interação com a chave PIX (indicador de intenção altíssima)
             trackEvent({
                 event: 'interaction',

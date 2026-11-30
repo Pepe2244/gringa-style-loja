@@ -183,3 +183,74 @@ export const trackCheckoutStart = (source: string, itemCount: number) => {
             timestamp: new Date().toISOString()
         });
     };
+
+export interface EcommerceAnalyticsItem {
+    item_id: string | number;
+    item_name: string;
+    item_category?: string;
+    price?: number;
+    quantity?: number;
+    item_variant?: string;
+    variant?: string;
+}
+
+export const trackSelectItem = (
+    productId: number | string,
+    productName: string,
+    price?: number,
+    category?: string
+) => {
+    const item: EcommerceAnalyticsItem = {
+        item_id: String(productId),
+        item_name: productName,
+        ...(category ? { item_category: category } : {}),
+        ...(typeof price === 'number' && Number.isFinite(price) ? { price } : {}),
+    };
+
+    if (typeof window !== 'undefined' && typeof (window as any).trackAnalyticsEvent === 'function') {
+        (window as any).trackAnalyticsEvent({
+            event: 'select_item',
+            category: 'ecommerce',
+            action: 'select_item',
+            label: String(productId),
+            value: typeof price === 'number' && Number.isFinite(price) ? price : undefined,
+            customParameters: {
+                currency: 'BRL',
+                items: [item],
+            },
+        });
+        return;
+    }
+
+    trackEvent('select_item', {
+        currency: 'BRL',
+        items: [item],
+    });
+};
+
+export const trackBeginCheckout = (params: {
+    value: number;
+    items: EcommerceAnalyticsItem[];
+    label?: string;
+}) => {
+    if (typeof window !== 'undefined' && typeof (window as any).trackAnalyticsEvent === 'function') {
+        (window as any).trackAnalyticsEvent({
+            event: 'begin_checkout',
+            category: 'ecommerce',
+            action: 'begin_checkout',
+            label: params.label || 'checkout',
+            value: params.value,
+            customParameters: {
+                currency: 'BRL',
+                items: params.items,
+            },
+        });
+        return;
+    }
+
+    trackEvent('begin_checkout', {
+        currency: 'BRL',
+        value: params.value,
+        items: params.items,
+    });
+};

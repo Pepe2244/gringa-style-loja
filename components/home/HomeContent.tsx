@@ -44,6 +44,10 @@ export default function HomeContent({ initialProducts, categories, diasNovo, ini
 
     useEffect(() => {
         setNowMs(Date.now());
+        const timer = setInterval(() => {
+            setNowMs(Date.now());
+        }, 60_000);
+        return () => clearInterval(timer);
     }, []);
 
     useEffect(() => {
@@ -248,6 +252,7 @@ export default function HomeContent({ initialProducts, categories, diasNovo, ini
                 loadingMore={loadingMore}
                 onLoadMore={handleLoadMore}
                 initialActivePromoIds={initialActivePromoIds}
+                nowMs={nowMs}
             />
 
             <PersonalizedRecommendations products={products} diasNovo={diasNovo} onQuickView={handleQuickView} />

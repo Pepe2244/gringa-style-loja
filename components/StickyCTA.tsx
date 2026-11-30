@@ -39,9 +39,11 @@ export default function StickyCTA({ product, isPromo }: { product: Product; isPr
 
     if (!isVisible || !product.em_estoque) return null;
 
-    const hasPromo = nowMs !== null
-        ? isProductPromoActive(product, nowMs)
-        : (isPromo ?? (!product.inicio_promocao && !product.fim_promocao && isProductPromoActive(product, 0)));
+    const hasPromo = isPromo !== undefined
+        ? isPromo
+        : (nowMs !== null
+            ? isProductPromoActive(product, nowMs)
+            : (!product.inicio_promocao && !product.fim_promocao && isProductPromoActive(product, 0)));
     const precoFinal = (hasPromo && product.preco_promocional) ? product.preco_promocional : product.preco;
 
     return (
