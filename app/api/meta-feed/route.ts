@@ -7,6 +7,8 @@ import { isProductPromoActive } from '@/lib/checkout-pricing';
 import { buildSalePriceEffectiveDate } from '@/lib/feed-pricing';
 import { buildStorageUrl, isLegacyDeadStorageUrl } from '@/lib/site-config';
 import { isProntaEntrega } from '@/utils/productAvailability';
+import { PUBLIC_PRODUCT_COLUMNS, PUBLIC_PRODUCT_COLUMNS_LEGACY } from '@/lib/merchant';
+import { isColumnMissingError } from '@/lib/product-service';
 
 export const revalidate = 300; // Cache de 5 minutos na borda
 
@@ -17,17 +19,23 @@ export async function GET() {
     let from = 0;
 
     while (true) {
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from('produtos')
-        .select(`
-          *,
-          categorias (
-            nome
-          )
-        `)
+        .select(`${PUBLIC_PRODUCT_COLUMNS}, categorias ( nome )`)
         .eq('em_estoque', true)
         .order('id', { ascending: true })
         .range(from, from + PAGE_SIZE - 1);
+
+      if (error && isColumnMissingError(error)) {
+        const fallback = await supabase
+          .from('produtos')
+          .select(`${PUBLIC_PRODUCT_COLUMNS_LEGACY}, categorias ( nome )`)
+          .eq('em_estoque', true)
+          .order('id', { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+        data = fallback.data as any;
+        error = fallback.error;
+      }
 
       if (error) {
         console.error('[Meta Feed] Erro no banco de dados:', error);

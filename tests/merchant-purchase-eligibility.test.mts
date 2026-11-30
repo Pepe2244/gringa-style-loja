@@ -11,6 +11,7 @@ import { PRONTA_ENTREGA_TAG } from '../utils/productAvailability.ts';
 
 const FIXED_NOW = Date.parse('2026-11-15T12:00:00Z');
 const FUTURE_DATE = '2026-12-10T15:00:00.000Z';
+const PAST_DATE = '2026-11-01T10:00:00.000Z';
 
 function createBaseProduct(overrides: Partial<MerchantProductInput> = {}): MerchantProductInput {
     return {
@@ -62,13 +63,14 @@ test('em_estoque=false with availability=preorder and valid availability_date al
         availability_date: FUTURE_DATE,
     });
 
-    const eligibility = resolveProductPurchaseEligibility(product);
+    const eligibility = resolveProductPurchaseEligibility(product, FIXED_NOW);
     assert.equal(eligibility.purchasable, true);
     assert.equal(eligibility.availability, 'preorder');
     assert.equal(eligibility.availabilityDate, '2026-12-10T15:00:00Z');
     assert.equal(eligibility.isPreorder, true);
     assert.equal(eligibility.isBackorder, false);
     assert.equal(eligibility.inconsistentWithStock, false);
+    assert.equal(eligibility.availabilityDateExpired, false);
     assert.equal(eligibility.reason, null);
     assert.equal(eligibility.label, 'Pré-venda');
 
@@ -108,33 +110,68 @@ test('availability=preorder without valid availability_date blocks purchase and 
     assert.equal(buildGoogleMerchantItemXml(missingDate, { now: FIXED_NOW }), null);
 });
 
-test('em_estoque=false with availability=backorder allows purchase and marks isBackorder', () => {
+test('em_estoque=false with availability=backorder requires availability_date for purchase and XML', () => {
     const product = createBaseProduct({
         em_estoque: false,
         availability: 'backorder',
         availability_date: FUTURE_DATE,
     });
 
-    const eligibility = resolveProductPurchaseEligibility(product);
+    const eligibility = resolveProductPurchaseEligibility(product, FIXED_NOW);
     assert.equal(eligibility.purchasable, true);
     assert.equal(eligibility.availability, 'backorder');
+    assert.equal(eligibility.availabilityDate, '2026-12-10T15:00:00Z');
     assert.equal(eligibility.isBackorder, true);
     assert.equal(eligibility.isPreorder, false);
     assert.equal(eligibility.inconsistentWithStock, false);
+    assert.equal(eligibility.availabilityDateExpired, false);
     assert.equal(eligibility.reason, null);
     assert.equal(eligibility.label, 'Sob Encomenda');
 
-    // Also purchasable in store when availability_date is omitted
+    const xml = buildGoogleMerchantItemXml(product, { now: FIXED_NOW });
+    assert.ok(xml);
+    assert.match(xml, /<g:availability>backorder<\/g:availability>/);
+    assert.match(xml, /<g:availability_date>2026-12-10T15:00:00Z<\/g:availability_date>/);
+
     const withoutDate = createBaseProduct({
         em_estoque: false,
         availability: 'backorder',
         availability_date: null,
     });
-    const eligibilityWithoutDate = resolveProductPurchaseEligibility(withoutDate);
-    assert.equal(eligibilityWithoutDate.purchasable, true);
+    const eligibilityWithoutDate = resolveProductPurchaseEligibility(withoutDate, FIXED_NOW);
+    assert.equal(eligibilityWithoutDate.purchasable, false);
     assert.equal(eligibilityWithoutDate.availability, 'backorder');
+    assert.equal(eligibilityWithoutDate.availabilityDate, null);
     assert.equal(eligibilityWithoutDate.isBackorder, true);
     assert.equal(eligibilityWithoutDate.inconsistentWithStock, false);
+    assert.equal(eligibilityWithoutDate.availabilityDateExpired, false);
+    assert.ok(eligibilityWithoutDate.reason);
+
+    const diagWithoutDate = validateMerchantProduct(withoutDate, { now: FIXED_NOW });
+    assert.equal(diagWithoutDate.eligibleForFeed, false);
+    assert.ok(diagWithoutDate.errors.some((issue) => issue.code === 'MISSING_BACKORDER_DATE'));
+    assert.equal(buildGoogleMerchantItemXml(withoutDate, { now: FIXED_NOW }), null);
+});
+
+test('expired availability_date flags availabilityDateExpired=true and EXPIRED_AVAILABILITY_DATE warning on preorder and backorder', () => {
+    for (const availability of ['preorder', 'backorder'] as const) {
+        const expiredProduct = createBaseProduct({
+            em_estoque: false,
+            availability,
+            availability_date: PAST_DATE,
+        });
+
+        const eligibility = resolveProductPurchaseEligibility(expiredProduct, FIXED_NOW);
+        assert.equal(eligibility.availability, availability);
+        assert.equal(eligibility.availabilityDateExpired, true);
+
+        const merchantAvail = resolveMerchantAvailability(expiredProduct, FIXED_NOW);
+        assert.equal(merchantAvail.availabilityDateExpired, true);
+
+        const diag = validateMerchantProduct(expiredProduct, { now: FIXED_NOW });
+        assert.equal(diag.resolved.availabilityDateExpired, true);
+        assert.ok(diag.warnings.some((issue) => issue.code === 'EXPIRED_AVAILABILITY_DATE'));
+    }
 });
 
 test('em_estoque=false with availability=in_stock blocks purchase and resolves out_of_stock with inconsistency', () => {
@@ -196,13 +233,14 @@ test('parity between resolveProductPurchaseEligibility, resolveMerchantAvailabil
     ];
 
     for (const product of eligibleCases) {
-        const eligibility = resolveProductPurchaseEligibility(product);
-        const merchantAvail = resolveMerchantAvailability(product);
+        const eligibility = resolveProductPurchaseEligibility(product, FIXED_NOW);
+        const merchantAvail = resolveMerchantAvailability(product, FIXED_NOW);
         const xml = buildGoogleMerchantItemXml(product, { now: FIXED_NOW });
 
         assert.equal(merchantAvail.availability, eligibility.availability);
         assert.equal(merchantAvail.availabilityDate, eligibility.availabilityDate);
         assert.equal(merchantAvail.inconsistentWithStock, eligibility.inconsistentWithStock);
+        assert.equal(merchantAvail.availabilityDateExpired, eligibility.availabilityDateExpired);
         assert.ok(xml, `Expected XML for product ${product.id}`);
         assert.match(xml, new RegExp(`<g:availability>${eligibility.availability}</g:availability>`));
     }
@@ -211,13 +249,15 @@ test('parity between resolveProductPurchaseEligibility, resolveMerchantAvailabil
         createBaseProduct({ id: 5, em_estoque: true, availability: 'out_of_stock' }),
         createBaseProduct({ id: 6, em_estoque: false, availability: 'in_stock' }),
         createBaseProduct({ id: 7, em_estoque: false, availability: 'preorder', availability_date: null }),
+        createBaseProduct({ id: 8, em_estoque: false, availability: 'backorder', availability_date: null }),
     ];
 
     for (const product of blockedCases) {
-        const eligibility = resolveProductPurchaseEligibility(product);
-        const merchantAvail = resolveMerchantAvailability(product);
+        const eligibility = resolveProductPurchaseEligibility(product, FIXED_NOW);
+        const merchantAvail = resolveMerchantAvailability(product, FIXED_NOW);
         assert.equal(merchantAvail.availability, eligibility.availability);
         assert.equal(merchantAvail.inconsistentWithStock, eligibility.inconsistentWithStock);
+        assert.equal(merchantAvail.availabilityDateExpired, eligibility.availabilityDateExpired);
         assert.equal(buildGoogleMerchantItemXml(product, { now: FIXED_NOW }), null);
     }
 });

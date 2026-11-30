@@ -123,6 +123,8 @@ export default function CampaignManager() {
         fetchCampaigns();
         fetchProducts();
         setNowMs(Date.now());
+        const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+        return () => window.clearInterval(timer);
     }, []);
 
     const openModal = (campaign: Campaign | null = null) => {

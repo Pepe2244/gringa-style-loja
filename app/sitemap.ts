@@ -3,6 +3,7 @@ import { PHASE_PRODUCTION_BUILD } from 'next/constants';
 import { supabase } from '@/lib/supabase';
 import { siteConfig } from '@/lib/site-config';
 import { getCanonicalProductSlug } from '@/utils/slugify';
+import { isColumnMissingError } from '@/lib/product-service';
 
 export const revalidate = 3600; // Revalida o sitemap a cada 1 hora
 
@@ -39,11 +40,21 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     let from = 0;
 
     while (true) {
-      const { data, error } = await supabase
+      let { data, error } = await supabase
         .from('produtos')
-        .select('*')
+        .select('id, nome, slug, categoria_id, created_at, updated_at')
         .order('id', { ascending: false })
         .range(from, from + PAGE_SIZE - 1);
+
+      if (error && isColumnMissingError(error)) {
+        const fallback = await supabase
+          .from('produtos')
+          .select('id, nome, slug, categoria_id, created_at')
+          .order('id', { ascending: false })
+          .range(from, from + PAGE_SIZE - 1);
+        data = fallback.data as any;
+        error = fallback.error;
+      }
 
       if (error) {
         console.error('Erro ao buscar produtos para sitemap:', error);

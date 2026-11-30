@@ -4,6 +4,8 @@ import { supabase } from '@/lib/supabase';
 import { createSupabaseAdminClient } from '@/lib/supabase-admin';
 import { getActiveCampaign } from '@/lib/campaign-service';
 import { buildGoogleMerchantFeedXml } from '@/lib/merchant-xml';
+import { PUBLIC_PRODUCT_COLUMNS, PUBLIC_PRODUCT_COLUMNS_LEGACY } from '@/lib/merchant';
+import { isColumnMissingError } from '@/lib/product-service';
 
 export const revalidate = 60; // Revalida a cada 1 minuto para refletir estoque e preços rapidamente
 
@@ -14,19 +16,25 @@ export async function GET() {
     const produtos: any[] = [];
     let from = 0;
     const activeCampaignPromise = getActiveCampaign();
-    const db = process.env.SUPABASE_SERVICE_ROLE_KEY ? createSupabaseAdminClient() : supabase;
+    const hasServiceRole = Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY);
+    const db = hasServiceRole ? createSupabaseAdminClient() : supabase;
 
     while (true) {
-      const { data, error } = await db
+      let { data, error } = await db
         .from('produtos')
-        .select(`
-          *,
-          categorias (
-            nome
-          )
-        `)
+        .select(hasServiceRole ? '*, categorias ( nome )' : `${PUBLIC_PRODUCT_COLUMNS}, categorias ( nome )`)
         .order('id', { ascending: true })
         .range(from, from + PAGE_SIZE - 1);
+
+      if (!hasServiceRole && error && isColumnMissingError(error)) {
+        const fallback = await db
+          .from('produtos')
+          .select(`${PUBLIC_PRODUCT_COLUMNS_LEGACY}, categorias ( nome )`)
+          .order('id', { ascending: true })
+          .range(from, from + PAGE_SIZE - 1);
+        data = fallback.data as any;
+        error = fallback.error;
+      }
 
       if (error) {
         console.error('Erro na DB ao gerar Feed:', error);

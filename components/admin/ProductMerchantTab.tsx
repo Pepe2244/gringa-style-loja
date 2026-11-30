@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import Image from 'next/image';
 import {
     AlertTriangle,
@@ -222,14 +222,23 @@ export default function ProductMerchantTab({
     categoryName,
     missingMigration = false,
 }: ProductMerchantTabProps) {
-    const diagnostic = useMemo(() => validateMerchantProduct(draftProduct), [draftProduct]);
+    const [nowMs, setNowMs] = useState<number | null>(null);
+
+    useEffect(() => {
+        setNowMs(Date.now());
+    }, []);
+
+    const diagnostic = useMemo(
+        () => validateMerchantProduct(draftProduct, { now: nowMs ?? undefined }),
+        [draftProduct, nowMs]
+    );
     const taxonomy = useMemo(
         () => getProductTaxonomy(draftProduct.merchant_title || draftProduct.nome, categoryName),
         [draftProduct.merchant_title, draftProduct.nome, categoryName]
     );
     const itemXml = useMemo(
-        () => (mode === 'previa' ? buildGoogleMerchantItemXml(draftProduct) : null),
-        [mode, draftProduct]
+        () => (mode === 'previa' ? buildGoogleMerchantItemXml(draftProduct, { now: nowMs ?? undefined }) : null),
+        [mode, draftProduct, nowMs]
     );
 
     const imageMediaOptions = useMemo(
@@ -246,6 +255,14 @@ export default function ProductMerchantTab({
     const titleLength = state.merchant_title.length;
     const descriptionLength = state.merchant_description.length;
     const isPreorderOrBackorder = state.availability === 'preorder' || state.availability === 'backorder';
+    const isAvailabilityDateMissing = isPreorderOrBackorder && !state.availability_date.trim();
+    const isAvailabilityDateInPast = Boolean(
+        isPreorderOrBackorder &&
+            nowMs !== null &&
+            state.availability_date &&
+            !Number.isNaN(Date.parse(state.availability_date)) &&
+            Date.parse(state.availability_date) < nowMs
+    );
 
     const statusBadge = useMemo(() => {
         if (!diagnostic.merchantEnabled) {
@@ -939,23 +956,51 @@ export default function ProductMerchantTab({
                             marginBottom: 0,
                             padding: isPreorderOrBackorder ? '8px' : 0,
                             borderRadius: '8px',
-                            background: isPreorderOrBackorder ? 'rgba(255, 165, 0, 0.08)' : 'transparent',
-                            border: isPreorderOrBackorder ? '1px solid rgba(255, 165, 0, 0.45)' : 'none',
+                            background:
+                                isAvailabilityDateMissing || isAvailabilityDateInPast
+                                    ? 'rgba(248, 113, 113, 0.08)'
+                                    : isPreorderOrBackorder
+                                      ? 'rgba(255, 165, 0, 0.08)'
+                                      : 'transparent',
+                            border:
+                                isAvailabilityDateMissing || isAvailabilityDateInPast
+                                    ? '1px solid rgba(248, 113, 113, 0.5)'
+                                    : isPreorderOrBackorder
+                                      ? '1px solid rgba(255, 165, 0, 0.45)'
+                                      : 'none',
                         }}
                     >
-                        <label style={{ color: isPreorderOrBackorder ? '#FFA500' : undefined }}>
-                            Data de disponibilidade (availability_date){isPreorderOrBackorder ? ' *' : ''}
+                        <label
+                            style={{
+                                color:
+                                    isAvailabilityDateMissing || isAvailabilityDateInPast
+                                        ? '#f87171'
+                                        : isPreorderOrBackorder
+                                          ? '#FFA500'
+                                          : undefined,
+                            }}
+                        >
+                            Data de disponibilidade (availability_date){isPreorderOrBackorder ? ' * (obrigatório)' : ''}
                         </label>
                         <input
                             type="datetime-local"
                             value={state.availability_date}
                             onChange={(e) => onChange({ availability_date: e.target.value })}
+                            required={isPreorderOrBackorder}
                         />
-                        {isPreorderOrBackorder && (
-                            <small style={{ color: '#ffb347' }}>
-                                Obrigatório para pré-venda (preorder) ou reposição (backorder).
+                        {isAvailabilityDateMissing ? (
+                            <small style={{ color: '#f87171', fontWeight: 600, display: 'block', marginTop: '4px' }}>
+                                ⚠ Obrigatório para pré-venda (preorder) e sob encomenda (backorder). Sem uma data prevista válida, a compra fica bloqueada e o item é excluído do feed.
                             </small>
-                        )}
+                        ) : isAvailabilityDateInPast ? (
+                            <small style={{ color: '#fbbf24', fontWeight: 600, display: 'block', marginTop: '4px' }}>
+                                ⚠ A data informada está no passado. Atualize o produto para em estoque ou informe uma data futura para poder salvar.
+                            </small>
+                        ) : isPreorderOrBackorder ? (
+                            <small style={{ color: '#ffb347', display: 'block', marginTop: '4px' }}>
+                                Obrigatório para pré-venda (preorder) ou sob encomenda (backorder).
+                            </small>
+                        ) : null}
                     </div>
                 </div>
 

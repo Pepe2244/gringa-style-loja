@@ -173,3 +173,39 @@ test('MerchantCatalogDiagnostic returns exact summary counts across valid, warni
     assert.equal(catalog.issueCounts.MERCHANT_DISABLED, 1);
     assert.equal(catalog.issueCounts.DUPLICATE_ID, 1);
 });
+
+test('availability_date diagnostics emit MISSING_BACKORDER_DATE error and EXPIRED_AVAILABILITY_DATE warning', () => {
+    const missingBackorderDate = createHealthyProduct({
+        id: 80,
+        em_estoque: false,
+        availability: 'backorder',
+        availability_date: null,
+    });
+    const expiredPreorder = createHealthyProduct({
+        id: 81,
+        em_estoque: false,
+        availability: 'preorder',
+        availability_date: '2026-11-01T10:00:00.000Z',
+    });
+    const expiredBackorder = createHealthyProduct({
+        id: 82,
+        em_estoque: false,
+        availability: 'backorder',
+        availability_date: '2026-11-05T10:00:00.000Z',
+    });
+
+    const catalog = validateMerchantCatalog(
+        [missingBackorderDate, expiredPreorder, expiredBackorder],
+        { now: FIXED_NOW }
+    );
+
+    assert.equal(catalog.errorCount, 1);
+    assert.equal(catalog.warningCount, 2);
+    assert.equal(catalog.eligibleCount, 2);
+    assert.equal(catalog.issueCounts.MISSING_BACKORDER_DATE, 1);
+    assert.equal(catalog.issueCounts.EXPIRED_AVAILABILITY_DATE, 2);
+
+    assert.ok(catalog.items[0].errors.some((issue) => issue.code === 'MISSING_BACKORDER_DATE'));
+    assert.ok(catalog.items[1].warnings.some((issue) => issue.code === 'EXPIRED_AVAILABILITY_DATE'));
+    assert.ok(catalog.items[2].warnings.some((issue) => issue.code === 'EXPIRED_AVAILABILITY_DATE'));
+});

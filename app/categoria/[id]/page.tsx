@@ -8,6 +8,11 @@ import { BreadcrumbSchema, CollectionPageSchema, ItemListSchema } from '@/compon
 import { resolveAbsoluteUrl, getCachedCategories, isColumnMissingError } from '@/lib/product-service';
 import { getCachedValue } from '@/lib/cache';
 import { isProductPromoActive } from '@/lib/checkout-pricing';
+import {
+    PUBLIC_PRODUCT_COLUMNS,
+    PUBLIC_PRODUCT_COLUMNS_LEGACY,
+    stripInternalMerchantFields,
+} from '@/lib/merchant';
 
 export const revalidate = 60;
 
@@ -16,14 +21,14 @@ async function getCachedCategoryProducts(categoryId: number): Promise<Product[]>
         async () => {
             let { data, error } = await supabase
                 .from('produtos')
-                .select('id, nome, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, imagens, media_urls, video, em_estoque, categoria_id, created_at, descricao, tags, variants, slug, produtos_relacionados_ids')
+                .select(PUBLIC_PRODUCT_COLUMNS)
                 .eq('categoria_id', categoryId)
                 .order('created_at', { ascending: false });
 
             if (error && isColumnMissingError(error)) {
                 const fallback = await supabase
                     .from('produtos')
-                    .select('*')
+                    .select(PUBLIC_PRODUCT_COLUMNS_LEGACY)
                     .eq('categoria_id', categoryId)
                     .order('created_at', { ascending: false });
                 data = fallback.data as any;
@@ -31,7 +36,7 @@ async function getCachedCategoryProducts(categoryId: number): Promise<Product[]>
             }
 
             if (error) throw error;
-            return (data || []) as Product[];
+            return ((data || []) as Product[]).map((item) => stripInternalMerchantFields(item));
         },
         ['category-products', String(categoryId)],
         ['produtos', 'categorias', 'loja'],

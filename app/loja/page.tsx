@@ -4,6 +4,11 @@ import { supabase } from '@/lib/supabase';
 import { Product } from '@/types';
 import { getCachedValue } from '@/lib/cache';
 import { isColumnMissingError } from '@/lib/product-service';
+import {
+  PUBLIC_PRODUCT_COLUMNS,
+  PUBLIC_PRODUCT_COLUMNS_LEGACY,
+  stripInternalMerchantFields,
+} from '@/lib/merchant';
 import { buildCanonicalUrl, siteConfig } from '@/lib/site-config';
 import { BreadcrumbSchema, CollectionPageSchema, ItemListSchema } from '@/components/SEO/StructuredData';
 import { isProductPromoActive } from '@/lib/checkout-pricing';
@@ -52,14 +57,14 @@ export default async function LojaPage() {
       async () => {
         let { data, error } = await supabase
           .from('produtos')
-          .select('id, nome, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, imagens, video, em_estoque, categoria_id, created_at, descricao, tags, variants, slug, media_urls, produtos_relacionados_ids')
+          .select(PUBLIC_PRODUCT_COLUMNS)
           .order('created_at', { ascending: false })
           .limit(12);
 
         if (error && isColumnMissingError(error)) {
           const fallback = await supabase
             .from('produtos')
-            .select('*')
+            .select(PUBLIC_PRODUCT_COLUMNS_LEGACY)
             .order('created_at', { ascending: false })
             .limit(12);
           data = fallback.data as any;
@@ -67,7 +72,7 @@ export default async function LojaPage() {
         }
 
         if (error) throw error;
-        return (data || []) as Product[];
+        return ((data || []) as Product[]).map((item) => stripInternalMerchantFields(item));
       },
       ['loja-products-list'],
       ['produtos', 'loja'],

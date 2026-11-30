@@ -8,6 +8,11 @@ import { supabase } from '@/lib/supabase';
 import { Product, Category } from '@/types';
 import { isProductPromoActive } from '@/lib/checkout-pricing';
 import { isColumnMissingError } from '@/lib/product-service';
+import {
+    PUBLIC_PRODUCT_COLUMNS,
+    PUBLIC_PRODUCT_COLUMNS_LEGACY,
+    stripInternalMerchantFields,
+} from '@/lib/merchant';
 import ProductGrid from '@/components/home/ProductGrid';
 import DirectPurchaseModal from '@/components/modals/DirectPurchaseModal';
 import { useToast } from '@/context/ToastContext';
@@ -99,39 +104,38 @@ function SearchPageContent() {
     // Função para buscar produtos com filtros estruturais (categoria, estoque, promoção)
     const fetchProducts = useCallback(async () => {
         try {
-            let queryBuilder = supabase
-                .from('produtos')
-                .select('id, nome, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, descricao, imagens, media_urls, video, em_estoque, categoria_id, created_at, tags, slug, variants, produtos_relacionados_ids')
-                .limit(1000);
-
-            if (selectedCategory) {
-                queryBuilder = queryBuilder.eq('categoria_id', selectedCategory);
-            }
-
-            if (inStockOnly) {
-                queryBuilder = queryBuilder.eq('em_estoque', true);
-            }
-
-            if (hasDiscountOnly) {
-                queryBuilder = queryBuilder.not('preco_promocional', 'is', null);
-            }
-
-            let { data, error } = await queryBuilder;
-            if (error && isColumnMissingError(error)) {
-                let fallbackBuilder = supabase
+            const buildQuery = (columns: string) => {
+                let queryBuilder = supabase
                     .from('produtos')
-                    .select('*')
+                    .select(columns)
                     .limit(1000);
-                if (selectedCategory) fallbackBuilder = fallbackBuilder.eq('categoria_id', selectedCategory);
-                if (inStockOnly) fallbackBuilder = fallbackBuilder.eq('em_estoque', true);
-                if (hasDiscountOnly) fallbackBuilder = fallbackBuilder.not('preco_promocional', 'is', null);
-                const fallback = await fallbackBuilder;
+
+                if (selectedCategory) {
+                    queryBuilder = queryBuilder.eq('categoria_id', selectedCategory);
+                }
+
+                if (inStockOnly) {
+                    queryBuilder = queryBuilder.eq('em_estoque', true);
+                }
+
+                if (hasDiscountOnly) {
+                    queryBuilder = queryBuilder.not('preco_promocional', 'is', null);
+                }
+
+                return queryBuilder;
+            };
+
+            let { data, error } = await buildQuery(PUBLIC_PRODUCT_COLUMNS);
+            if (error && isColumnMissingError(error)) {
+                const fallback = await buildQuery(PUBLIC_PRODUCT_COLUMNS_LEGACY);
                 data = fallback.data as any;
                 error = fallback.error;
             }
             if (error) throw error;
 
-            const resultList: Product[] = (data as unknown as Product[]) || [];
+            const resultList: Product[] = ((data as unknown as Product[]) || []).map((item) =>
+                stripInternalMerchantFields(item)
+            );
             setRawProducts(resultList);
 
             if (query.trim() && lastTrackedQueryRef.current !== query.trim()) {

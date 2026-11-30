@@ -136,3 +136,51 @@ COMMENT ON COLUMN public.produtos.custom_label_1 IS '[Merchant Custom Labels] St
 COMMENT ON COLUMN public.produtos.custom_label_2 IS '[Merchant Custom Labels] Strategic campaign custom label 2';
 COMMENT ON COLUMN public.produtos.custom_label_3 IS '[Merchant Custom Labels] Strategic campaign custom label 3';
 COMMENT ON COLUMN public.produtos.custom_label_4 IS '[Merchant Custom Labels] Strategic campaign custom label 4';
+
+-- 5. Restrict public SELECT permissions on public.produtos to PUBLIC_PRODUCT_COLUMNS only
+-- Internal Merchant fields (merchant_title, merchant_description, merchant_enabled,
+-- shipping_label, custom_label_0..4) remain accessible only to service_role.
+REVOKE SELECT ON public.produtos FROM PUBLIC, anon, authenticated;
+GRANT SELECT (
+    id,
+    created_at,
+    updated_at,
+    nome,
+    slug,
+    descricao,
+    preco,
+    preco_promocional,
+    preco_pix,
+    inicio_promocao,
+    fim_promocao,
+    categoria_id,
+    tags,
+    em_estoque,
+    imagens,
+    media_urls,
+    video,
+    variants,
+    produtos_relacionados_ids,
+    brand,
+    gtin,
+    mpn,
+    identifier_exists,
+    condition,
+    manufacturer,
+    google_product_category,
+    product_type,
+    merchant_image_url,
+    availability,
+    availability_date,
+    min_handling_time,
+    max_handling_time,
+    color,
+    size,
+    gender,
+    age_group,
+    material,
+    pattern,
+    item_group_id,
+    weight
+) ON public.produtos TO anon, authenticated;
+GRANT ALL ON public.produtos TO service_role;

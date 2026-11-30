@@ -218,6 +218,40 @@ test('availability rules: em_estoque=false forces out_of_stock, detects INCONSIS
     const diagPreorder = validateMerchantProduct(preorderMissingDate, { now: FIXED_NOW });
     assert.ok(diagPreorder.errors.some((issue) => issue.code === 'MISSING_PREORDER_DATE'));
     assert.equal(buildGoogleMerchantItemXml(preorderMissingDate, { now: FIXED_NOW }), null);
+
+    const backorderValid = createBaseProduct({
+        em_estoque: false,
+        availability: 'backorder',
+        availability_date: '2026-12-05T10:00:00.000Z',
+    });
+    const backorderAvail = resolveMerchantAvailability(backorderValid, FIXED_NOW);
+    assert.equal(backorderAvail.availability, 'backorder');
+    assert.equal(backorderAvail.availabilityDateExpired, false);
+    const backorderXml = buildGoogleMerchantItemXml(backorderValid, { now: FIXED_NOW });
+    assert.ok(backorderXml);
+    assert.match(backorderXml, /<g:availability>backorder<\/g:availability>/);
+    assert.match(backorderXml, /<g:availability_date>2026-12-05T10:00:00Z<\/g:availability_date>/);
+
+    const backorderMissingDate = createBaseProduct({
+        em_estoque: false,
+        availability: 'backorder',
+        availability_date: null,
+    });
+    const diagBackorder = validateMerchantProduct(backorderMissingDate, { now: FIXED_NOW });
+    assert.ok(diagBackorder.errors.some((issue) => issue.code === 'MISSING_BACKORDER_DATE'));
+    assert.equal(buildGoogleMerchantItemXml(backorderMissingDate, { now: FIXED_NOW }), null);
+
+    for (const availability of ['preorder', 'backorder'] as const) {
+        const expiredAvailProduct = createBaseProduct({
+            em_estoque: false,
+            availability,
+            availability_date: '2026-11-01T10:00:00.000Z',
+        });
+        const expiredAvail = resolveMerchantAvailability(expiredAvailProduct, FIXED_NOW);
+        assert.equal(expiredAvail.availabilityDateExpired, true);
+        const expiredDiag = validateMerchantProduct(expiredAvailProduct, { now: FIXED_NOW });
+        assert.ok(expiredDiag.warnings.some((issue) => issue.code === 'EXPIRED_AVAILABILITY_DATE'));
+    }
 });
 
 test('logistics: handling time, INVALID_HANDLING_TIME, shipping_weight, shipping_label and MISSING_SHIPPING_LABEL warning', () => {

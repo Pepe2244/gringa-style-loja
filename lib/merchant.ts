@@ -160,6 +160,8 @@ export type MerchantIssueCode =
     | 'INVALID_PRICE'
     | 'INVALID_SALE_PRICE'
     | 'MISSING_PREORDER_DATE'
+    | 'MISSING_BACKORDER_DATE'
+    | 'EXPIRED_AVAILABILITY_DATE'
     | 'INVALID_HANDLING_TIME'
     | 'INVALID_GTIN'
     | 'INCONSISTENT_IDENTIFIERS'
@@ -208,6 +210,7 @@ export interface ResolvedMerchantAvailability {
     availability: MerchantAvailability;
     availabilityDate: string | null;
     inconsistentWithStock: boolean;
+    availabilityDateExpired: boolean;
 }
 
 export interface ProductPurchaseEligibility {
@@ -218,6 +221,7 @@ export interface ProductPurchaseEligibility {
     reason: string | null;
     isPreorder: boolean;
     isBackorder: boolean;
+    availabilityDateExpired: boolean;
     label: string;
 }
 
@@ -262,6 +266,7 @@ export interface ResolvedMerchantOffer {
     availabilityDate: string | null;
     availabilitySchemaOrg: string;
     inconsistentWithStock: boolean;
+    availabilityDateExpired: boolean;
     regularPrice: number;
     effectivePrice: number;
     salePrice: number | null;
@@ -601,19 +606,25 @@ export function resolveMerchantPricing(
 /**
  * Fonte única de verdade para disponibilidade Merchant 2.0 e elegibilidade de compra na loja/checkout.
  */
-export function resolveProductPurchaseEligibility(product: MerchantProductInput): ProductPurchaseEligibility {
+export function resolveProductPurchaseEligibility(
+    product: MerchantProductInput,
+    now = Date.now()
+): ProductPurchaseEligibility {
     const rawAvailability = typeof product.availability === 'string' ? product.availability.trim().toLowerCase() : '';
     const parsedAvailability = (MERCHANT_AVAILABILITIES as readonly string[]).includes(rawAvailability)
         ? (rawAvailability as MerchantAvailability)
         : null;
 
     let availabilityDate: string | null = null;
+    let parsedAvailabilityDateMs: number | null = null;
     if (product.availability_date && typeof product.availability_date === 'string') {
         const parsed = new Date(product.availability_date.trim());
         if (!Number.isNaN(parsed.getTime())) {
+            parsedAvailabilityDateMs = parsed.getTime();
             availabilityDate = `${parsed.toISOString().split('.')[0]}Z`;
         }
     }
+    const availabilityDateExpired = Boolean(parsedAvailabilityDateMs !== null && parsedAvailabilityDateMs < now);
 
     if (parsedAvailability === 'out_of_stock') {
         return {
@@ -624,6 +635,7 @@ export function resolveProductPurchaseEligibility(product: MerchantProductInput)
             reason: 'Produto indisponível no momento.',
             isPreorder: false,
             isBackorder: false,
+            availabilityDateExpired: false,
             label: 'Fora de Estoque',
         };
     }
@@ -638,6 +650,7 @@ export function resolveProductPurchaseEligibility(product: MerchantProductInput)
                 reason: null,
                 isPreorder: true,
                 isBackorder: false,
+                availabilityDateExpired,
                 label: 'Pré-venda',
             };
         }
@@ -649,11 +662,25 @@ export function resolveProductPurchaseEligibility(product: MerchantProductInput)
             reason: 'Pré-venda aguardando definição de data de disponibilidade.',
             isPreorder: true,
             isBackorder: false,
+            availabilityDateExpired: false,
             label: 'Pré-venda',
         };
     }
 
     if (parsedAvailability === 'backorder') {
+        if (!availabilityDate) {
+            return {
+                availability: 'backorder',
+                availabilityDate: null,
+                purchasable: false,
+                inconsistentWithStock: false,
+                reason: 'Produto sob encomenda (backorder) aguardando definição de data prevista de disponibilidade.',
+                isPreorder: false,
+                isBackorder: true,
+                availabilityDateExpired: false,
+                label: 'Sob Encomenda',
+            };
+        }
         return {
             availability: 'backorder',
             availabilityDate,
@@ -662,6 +689,7 @@ export function resolveProductPurchaseEligibility(product: MerchantProductInput)
             reason: null,
             isPreorder: false,
             isBackorder: true,
+            availabilityDateExpired,
             label: 'Sob Encomenda',
         };
     }
@@ -675,6 +703,7 @@ export function resolveProductPurchaseEligibility(product: MerchantProductInput)
             reason: 'Produto fora de estoque.',
             isPreorder: false,
             isBackorder: false,
+            availabilityDateExpired: false,
             label: 'Fora de Estoque',
         };
     }
@@ -688,6 +717,7 @@ export function resolveProductPurchaseEligibility(product: MerchantProductInput)
             reason: 'Produto fora de estoque.',
             isPreorder: false,
             isBackorder: false,
+            availabilityDateExpired: false,
             label: 'Fora de Estoque',
         };
     }
@@ -700,6 +730,7 @@ export function resolveProductPurchaseEligibility(product: MerchantProductInput)
         reason: null,
         isPreorder: false,
         isBackorder: false,
+        availabilityDateExpired: false,
         label: isProntaEntrega(product) ? 'Pronta Entrega' : 'Sob Encomenda',
     };
 }
@@ -707,12 +738,17 @@ export function resolveProductPurchaseEligibility(product: MerchantProductInput)
 /**
  * Resolve disponibilidade Merchant 2.0 delegando à fonte única de elegibilidade de compra.
  */
-export function resolveMerchantAvailability(product: MerchantProductInput): ResolvedMerchantAvailability {
-    const { availability, availabilityDate, inconsistentWithStock } = resolveProductPurchaseEligibility(product);
+export function resolveMerchantAvailability(
+    product: MerchantProductInput,
+    now = Date.now()
+): ResolvedMerchantAvailability {
+    const { availability, availabilityDate, inconsistentWithStock, availabilityDateExpired } =
+        resolveProductPurchaseEligibility(product, now);
     return {
         availability,
         availabilityDate,
         inconsistentWithStock,
+        availabilityDateExpired,
     };
 }
 
@@ -889,7 +925,7 @@ export function resolveMerchantOffer(
 
     const images = resolveMerchantImages(product, siteUrl);
     const pricing = resolveMerchantPricing(product, options?.activeCampaign, now);
-    const availabilityInfo = resolveMerchantAvailability(product);
+    const availabilityInfo = resolveMerchantAvailability(product, now);
     const condition = normalizeOptionalEnum(product.condition, MERCHANT_CONDITIONS) ?? 'new';
 
     const categoriaNome = cleanMerchantText(product.categoriaNome ?? product.categorias?.nome) || null;
@@ -934,6 +970,7 @@ export function resolveMerchantOffer(
         availabilityDate: availabilityInfo.availabilityDate,
         availabilitySchemaOrg: mapAvailabilityToSchemaOrg(availabilityInfo.availability),
         inconsistentWithStock: availabilityInfo.inconsistentWithStock,
+        availabilityDateExpired: availabilityInfo.availabilityDateExpired,
         regularPrice: pricing.regularPrice,
         effectivePrice: pricing.effectivePrice,
         salePrice: pricing.salePrice,
@@ -1054,15 +1091,36 @@ export function validateMerchantProduct(
         });
     }
 
-    if (
-        (resolved.availability === 'preorder' || resolved.availability === 'backorder') &&
-        !resolved.availabilityDate
-    ) {
+    if (resolved.availability === 'preorder' && !resolved.availabilityDate) {
         issues.push({
             code: 'MISSING_PREORDER_DATE',
             severity: 'error',
             field: 'availability_date',
-            message: 'availability_date é obrigatório quando availability é preorder ou backorder.',
+            message: 'availability_date é obrigatório quando availability é preorder.',
+        });
+    }
+
+    if (resolved.availability === 'backorder' && !resolved.availabilityDate) {
+        issues.push({
+            code: 'MISSING_BACKORDER_DATE',
+            severity: 'error',
+            field: 'availability_date',
+            message:
+                'Produtos marcados como sob encomenda (backorder) exigem data prevista de disponibilidade (availability_date).',
+        });
+    }
+
+    if (
+        (resolved.availability === 'preorder' || resolved.availability === 'backorder') &&
+        resolved.availabilityDate &&
+        resolved.availabilityDateExpired
+    ) {
+        issues.push({
+            code: 'EXPIRED_AVAILABILITY_DATE',
+            severity: 'warning',
+            field: 'availability_date',
+            message:
+                'A data prevista de disponibilidade (availability_date) já expirou; atualize para em estoque ou defina uma nova data futura.',
         });
     }
 

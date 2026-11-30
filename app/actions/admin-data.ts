@@ -493,8 +493,15 @@ export async function saveProduct(input: unknown, id?: number) {
             availabilityDateValue = optionalDateIso(data.availability_date, 'Data de disponibilidade');
             payload.availability_date = availabilityDateValue;
         }
-        if (availabilityValue === 'preorder' && !availabilityDateValue) {
-            throw new Error('Produtos em pré-venda exigem data de disponibilidade.');
+        if ((availabilityValue === 'preorder' || availabilityValue === 'backorder') && !availabilityDateValue) {
+            throw new Error('Produtos em pré-venda ou sob encomenda (backorder) exigem data prevista de disponibilidade.');
+        }
+        if (
+            (availabilityValue === 'preorder' || availabilityValue === 'backorder') &&
+            availabilityDateValue &&
+            Date.parse(availabilityDateValue) < Date.now()
+        ) {
+            throw new Error('A data prevista de disponibilidade (availability_date) não pode estar no passado.');
         }
 
         let minHandlingTime: number | null | undefined;

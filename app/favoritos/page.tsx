@@ -7,6 +7,11 @@ import { useWishlistStore } from '@/store/useWishlistStore';
 import { useRecentlyViewedStore } from '@/store/useRecentlyViewedStore';
 import { supabase } from '@/lib/supabase';
 import { isColumnMissingError } from '@/lib/product-service';
+import {
+    PUBLIC_PRODUCT_COLUMNS,
+    PUBLIC_PRODUCT_COLUMNS_LEGACY,
+    stripInternalMerchantFields,
+} from '@/lib/merchant';
 import { Product } from '@/types';
 import ProductGrid from '@/components/home/ProductGrid';
 import DirectPurchaseModal from '@/components/modals/DirectPurchaseModal';
@@ -48,13 +53,13 @@ export default function FavoritosPage() {
             try {
                 let { data, error } = await supabase
                     .from('produtos')
-                    .select('id, nome, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, imagens, video, em_estoque, categoria_id, created_at, descricao, tags, variants, slug, media_urls, produtos_relacionados_ids')
+                    .select(PUBLIC_PRODUCT_COLUMNS)
                     .in('id', allIds);
 
                 if (error && isColumnMissingError(error)) {
                     const fallback = await supabase
                         .from('produtos')
-                        .select('id, nome, preco, preco_promocional, preco_pix, imagens, video, em_estoque, categoria_id, created_at, descricao, tags, variants, slug, media_urls, produtos_relacionados_ids')
+                        .select(PUBLIC_PRODUCT_COLUMNS_LEGACY)
                         .in('id', allIds);
                     data = fallback.data as any;
                     error = fallback.error;
@@ -62,7 +67,12 @@ export default function FavoritosPage() {
 
                 if (error) throw error;
 
-                const freshMap = new Map<number, Product>((data || []).map((p) => [p.id, p as Product]));
+                const freshMap = new Map<number, Product>(
+                    (data || []).map((p) => {
+                        const sanitized = stripInternalMerchantFields(p as Product);
+                        return [sanitized.id, sanitized];
+                    })
+                );
                 const resolveFreshList = (list: Product[]) =>
                     list
                         .map((item) => freshMap.get(item.id))
