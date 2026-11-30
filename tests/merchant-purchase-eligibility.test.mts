@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+    mapAvailabilityToSchemaOrg,
+    resolveManufacturingMode,
     resolveMerchantAvailability,
     resolveProductPurchaseEligibility,
     validateMerchantProduct,
@@ -126,7 +128,7 @@ test('em_estoque=false with availability=backorder requires availability_date fo
     assert.equal(eligibility.inconsistentWithStock, false);
     assert.equal(eligibility.availabilityDateExpired, false);
     assert.equal(eligibility.reason, null);
-    assert.equal(eligibility.label, 'Sob Encomenda');
+    assert.equal(eligibility.label, 'Em reposição');
 
     const xml = buildGoogleMerchantItemXml(product, { now: FIXED_NOW });
     assert.ok(xml);
@@ -210,8 +212,52 @@ test('em_estoque=true with availability=null is purchasable in_stock with Pronta
     const resSobEncomenda = resolveProductPurchaseEligibility(sobEncomenda);
     assert.equal(resSobEncomenda.purchasable, true);
     assert.equal(resSobEncomenda.availability, 'in_stock');
+    assert.equal(resSobEncomenda.manufacturingMode, 'sob_encomenda');
+    assert.equal(resSobEncomenda.isBackorder, false);
     assert.equal(resSobEncomenda.inconsistentWithStock, false);
     assert.equal(resSobEncomenda.label, 'Sob Encomenda');
+});
+
+test('made-to-order and custom products stay in_stock with handling time and never emit backorder or fictitious dates', () => {
+    const customMask = createBaseProduct({
+        id: 35,
+        nome: 'Máscara de Solda Personalizada Gringa Style modelo 2027',
+        em_estoque: true,
+        availability: 'in_stock',
+        availability_date: FUTURE_DATE, // residual date must not leak into in_stock
+        min_handling_time: 5,
+        max_handling_time: 10,
+        tags: ['mascara personalizada', 'couro'],
+        custom_label_4: 'sob_encomenda',
+    });
+
+    assert.equal(resolveManufacturingMode(customMask), 'sob_encomenda');
+
+    const eligibility = resolveProductPurchaseEligibility(customMask, FIXED_NOW);
+    assert.equal(eligibility.purchasable, true);
+    assert.equal(eligibility.availability, 'in_stock');
+    assert.equal(eligibility.availabilityDate, null);
+    assert.equal(eligibility.isBackorder, false);
+    assert.equal(eligibility.isPreorder, false);
+    assert.equal(eligibility.manufacturingMode, 'sob_encomenda');
+    assert.equal(eligibility.label, 'Sob Encomenda');
+
+    const diag = validateMerchantProduct(customMask, { now: FIXED_NOW });
+    assert.equal(diag.status, 'valid');
+    assert.equal(diag.eligibleForFeed, true);
+    assert.equal(diag.resolved.availability, 'in_stock');
+    assert.equal(diag.resolved.availabilityDate, null);
+    assert.equal(diag.resolved.availabilitySchemaOrg, mapAvailabilityToSchemaOrg('in_stock'));
+    assert.equal(diag.resolved.minHandlingTime, 5);
+    assert.equal(diag.resolved.maxHandlingTime, 10);
+
+    const xml = buildGoogleMerchantItemXml(customMask, { now: FIXED_NOW });
+    assert.ok(xml);
+    assert.match(xml, /<g:availability>in_stock<\/g:availability>/);
+    assert.match(xml, /<g:min_handling_time>5<\/g:min_handling_time>/);
+    assert.match(xml, /<g:max_handling_time>10<\/g:max_handling_time>/);
+    assert.doesNotMatch(xml, /<g:availability>backorder<\/g:availability>/);
+    assert.doesNotMatch(xml, /<g:availability_date>/);
 });
 
 test('parity between resolveProductPurchaseEligibility, resolveMerchantAvailability and XML <g:availability>', () => {

@@ -182,8 +182,8 @@ export default function ProductCard({ product, diasNovo, onQuickView, priority =
                         Pré-venda
                     </span>
                 ) : eligibility.isBackorder ? (
-                    <span className="status-estoque sob-encomenda" style={{ position: 'static' }}>Sob Encomenda</span>
-                ) : eligibility.label === 'Pronta Entrega' ? (
+                    <span className="status-estoque sob-encomenda" style={{ position: 'static' }}>Em reposição</span>
+                ) : eligibility.manufacturingMode === 'pronta_entrega' ? (
                     <span className="status-estoque em-estoque" style={{ position: 'static' }}>Pronta Entrega</span>
                 ) : (
                     <span className="status-estoque sob-encomenda" style={{ position: 'static' }}>Sob Encomenda</span>

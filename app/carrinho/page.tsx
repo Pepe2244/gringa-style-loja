@@ -870,7 +870,13 @@ export default function CartPage() {
                                                         ? `Pré-venda · previsão ${formatAvailabilityDate(eligibility.availabilityDate)}`
                                                         : 'Pré-venda'}
                                                 </span>
-                                            ) : (eligibility.isBackorder || eligibility.label === 'Sob Encomenda') ? (
+                                            ) : eligibility.isBackorder ? (
+                                                <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 700, backgroundColor: 'rgba(20, 12, 0, 0.92)', color: '#ffb347', border: '1px solid rgba(255, 165, 0, 0.6)', textTransform: 'uppercase' }}>
+                                                    {eligibility.availabilityDate
+                                                        ? `Em reposição · previsão ${formatAvailabilityDate(eligibility.availabilityDate)}`
+                                                        : 'Em reposição'}
+                                                </span>
+                                            ) : eligibility.manufacturingMode === 'sob_encomenda' ? (
                                                 <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 700, backgroundColor: 'rgba(20, 12, 0, 0.92)', color: '#ffb347', border: '1px solid rgba(255, 165, 0, 0.6)', textTransform: 'uppercase' }}>
                                                     Sob Encomenda
                                                 </span>

@@ -519,6 +519,11 @@ export default function DirectPurchaseModal({
                                 Pré-venda — previsão: {new Date(eligibility.availabilityDate).toLocaleDateString('pt-BR', { timeZone: 'UTC' })}
                             </p>
                         )}
+                        {eligibility?.isBackorder && eligibility.availabilityDate && (
+                            <p style={{ fontSize: '0.85rem', color: '#ffb347', margin: '6px 0 0', fontWeight: '600' }}>
+                                Em reposição — previsão: {new Date(eligibility.availabilityDate).toLocaleDateString('pt-BR', { timeZone: 'UTC' })}
+                            </p>
+                        )}
                     </div>
                 </div>
             </div>

@@ -183,10 +183,10 @@ const CONDITION_LABELS: Record<MerchantCondition, string> = {
 };
 
 const AVAILABILITY_LABELS: Record<MerchantAvailability, string> = {
-    in_stock: 'Em estoque (in_stock)',
-    out_of_stock: 'Sem estoque (out_of_stock)',
-    preorder: 'Pré-venda (preorder)',
-    backorder: 'Sob encomenda / Reposição (backorder)',
+    in_stock: 'Disponível para compra (in_stock)',
+    out_of_stock: 'Indisponível / Fora de estoque (out_of_stock)',
+    preorder: 'Pré-venda / Lançamento futuro (preorder)',
+    backorder: 'Aguardando reposição (backorder)',
 };
 
 const GENDER_LABELS: Record<string, string> = {
@@ -948,6 +948,9 @@ export default function ProductMerchantTab({
                                 </option>
                             ))}
                         </select>
+                        <small style={{ color: '#9ca3af', display: 'block', marginTop: '4px' }}>
+                            Produtos personalizados ou fabricados sob encomenda que aceitam pedidos com prazo regular devem usar <code>in_stock</code> + prazo de manuseio (sem data fictícia). Use <code>backorder</code> apenas para reposição temporária e <code>preorder</code> para lançamentos.
+                        </small>
                     </div>
 
                     <div
@@ -990,7 +993,7 @@ export default function ProductMerchantTab({
                         />
                         {isAvailabilityDateMissing ? (
                             <small style={{ color: '#f87171', fontWeight: 600, display: 'block', marginTop: '4px' }}>
-                                ⚠ Obrigatório para pré-venda (preorder) e sob encomenda (backorder). Sem uma data prevista válida, a compra fica bloqueada e o item é excluído do feed.
+                                ⚠ Obrigatório para pré-venda (preorder) e aguardando reposição (backorder). Sem uma data prevista válida, a compra fica bloqueada e o item é excluído do feed.
                             </small>
                         ) : isAvailabilityDateInPast ? (
                             <small style={{ color: '#fbbf24', fontWeight: 600, display: 'block', marginTop: '4px' }}>
@@ -998,7 +1001,7 @@ export default function ProductMerchantTab({
                             </small>
                         ) : isPreorderOrBackorder ? (
                             <small style={{ color: '#ffb347', display: 'block', marginTop: '4px' }}>
-                                Obrigatório para pré-venda (preorder) ou sob encomenda (backorder).
+                                Obrigatório para pré-venda (preorder) ou aguardando reposição (backorder).
                             </small>
                         ) : null}
                     </div>

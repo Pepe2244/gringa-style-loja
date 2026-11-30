@@ -775,7 +775,7 @@ export default function ProductPageContent({
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', marginBottom: '10px' }}>
                         {!eligibility.purchasable ? (
                             <p className="status-estoque-detalhe fora-de-estoque" style={{ display: 'inline-block', padding: '6px 12px', borderRadius: '999px', fontSize: '0.85rem', fontWeight: 'bold', backgroundColor: 'rgba(220, 53, 69, 0.15)', color: '#f87171', border: '1px solid rgba(220, 53, 69, 0.3)' }}>
-                                ✕ {eligibility.isPreorder ? 'Pré-venda (sem data definida)' : eligibility.label}
+                                ✕ {eligibility.isPreorder ? 'Pré-venda (sem data definida)' : eligibility.isBackorder ? 'Em reposição (sem data definida)' : eligibility.label}
                             </p>
                         ) : eligibility.isPreorder ? (
                             <p className="status-estoque-detalhe sob-encomenda" style={{ display: 'inline-block', padding: '6px 12px', borderRadius: '999px', fontSize: '0.85rem', fontWeight: 'bold', backgroundColor: 'rgba(245, 158, 11, 0.15)', color: '#fbbf24', border: '1px solid rgba(245, 158, 11, 0.35)' }}>
@@ -783,9 +783,9 @@ export default function ProductPageContent({
                             </p>
                         ) : eligibility.isBackorder ? (
                             <p className="status-estoque-detalhe sob-encomenda" style={{ display: 'inline-block', padding: '6px 12px', borderRadius: '999px', fontSize: '0.85rem', fontWeight: 'bold', backgroundColor: 'rgba(245, 158, 11, 0.15)', color: '#fbbf24', border: '1px solid rgba(245, 158, 11, 0.35)' }}>
-                                📦 Sob Encomenda ({handlingTimeRange}){formattedAvailabilityDate ? ` · Previsão ${formattedAvailabilityDate}` : ''}
+                                🔄 Em reposição{formattedAvailabilityDate ? ` · Previsão ${formattedAvailabilityDate}` : ''} ({handlingTimeRange})
                             </p>
-                        ) : eligibility.label === 'Pronta Entrega' ? (
+                        ) : eligibility.manufacturingMode === 'pronta_entrega' ? (
                             <p className="status-estoque-detalhe em-estoque" style={{ display: 'inline-block', padding: '6px 12px', borderRadius: '999px', fontSize: '0.85rem', fontWeight: 'bold', backgroundColor: 'rgba(40, 167, 69, 0.15)', color: '#4ade80', border: '1px solid rgba(40, 167, 69, 0.3)' }}>
                                 ✓ Pronta Entrega ({handlingTimeRange})
                             </p>

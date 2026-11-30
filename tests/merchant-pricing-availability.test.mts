@@ -182,6 +182,26 @@ test('lower preco_pix does NOT override feed price/sale_price and flags PIX_PRIC
 });
 
 test('availability rules: em_estoque=false forces out_of_stock, detects INCONSISTENT_AVAILABILITY, and handles preorder dates', () => {
+    const madeToOrderInStock = createBaseProduct({
+        em_estoque: true,
+        availability: 'in_stock',
+        availability_date: null,
+        min_handling_time: 5,
+        max_handling_time: 10,
+        tags: ['sob encomenda', 'personalizado'],
+        custom_label_4: 'sob_encomenda',
+    });
+    const madeToOrderAvail = resolveMerchantAvailability(madeToOrderInStock, FIXED_NOW);
+    assert.equal(madeToOrderAvail.availability, 'in_stock');
+    assert.equal(madeToOrderAvail.manufacturingMode, 'sob_encomenda');
+    assert.equal(madeToOrderAvail.availabilityDate, null);
+    const madeToOrderXml = buildGoogleMerchantItemXml(madeToOrderInStock, { now: FIXED_NOW });
+    assert.ok(madeToOrderXml);
+    assert.match(madeToOrderXml, /<g:availability>in_stock<\/g:availability>/);
+    assert.match(madeToOrderXml, /<g:min_handling_time>5<\/g:min_handling_time>/);
+    assert.match(madeToOrderXml, /<g:max_handling_time>10<\/g:max_handling_time>/);
+    assert.doesNotMatch(madeToOrderXml, /<g:availability_date>/);
+
     const outOfStockConsistent = createBaseProduct({
         em_estoque: false,
         availability: null,

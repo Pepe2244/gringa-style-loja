@@ -494,7 +494,9 @@ export async function saveProduct(input: unknown, id?: number) {
             payload.availability_date = availabilityDateValue;
         }
         if ((availabilityValue === 'preorder' || availabilityValue === 'backorder') && !availabilityDateValue) {
-            throw new Error('Produtos em pré-venda ou sob encomenda (backorder) exigem data prevista de disponibilidade.');
+            throw new Error(
+                'Produtos em pré-venda (preorder) ou aguardando reposição (backorder) exigem data prevista de envio (availability_date). Para produtos fabricados sob encomenda com prazo regular, utilize "in_stock".'
+            );
         }
         if (
             (availabilityValue === 'preorder' || availabilityValue === 'backorder') &&

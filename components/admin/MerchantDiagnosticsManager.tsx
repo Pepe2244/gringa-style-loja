@@ -67,7 +67,7 @@ const AVAILABILITY_PT: Record<string, string> = {
     in_stock: 'Em estoque',
     out_of_stock: 'Sem estoque',
     preorder: 'Pré-venda',
-    backorder: 'Sob encomenda',
+    backorder: 'Aguardando reposição',
 };
 
 export default function MerchantDiagnosticsManager({
