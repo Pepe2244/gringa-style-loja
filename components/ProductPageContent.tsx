@@ -4,7 +4,15 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import dynamic from 'next/dynamic';
 import { supabase } from '@/lib/supabase';
 import { Product, CartItem, ProductVariant } from '@/types';
-import { isProductPromoActive } from '@/lib/checkout-pricing';
+import {
+    ActiveCampaignForPricing,
+    getUnitPriceWithCampaign,
+    isProductPromoActive,
+} from '@/lib/checkout-pricing';
+import {
+    resolveMerchantAvailability,
+    resolveMerchantHandlingTime,
+} from '@/lib/merchant';
 import Link from 'next/link';
 import { useToast } from '@/context/ToastContext';
 
@@ -57,6 +65,7 @@ interface ProductPageContentProps {
     initialRelatedProducts?: Product[];
     initialIsPromo?: boolean;
     categoryName?: string | null;
+    activeCampaign?: ActiveCampaignForPricing | null;
 }
 
 export default function ProductPageContent({
@@ -65,6 +74,7 @@ export default function ProductPageContent({
     initialRelatedProducts,
     initialIsPromo,
     categoryName,
+    activeCampaign,
 }: ProductPageContentProps) {
     const { showToast } = useToast();
     const addRecentlyViewed = useRecentlyViewedStore(state => state.addView);
@@ -188,8 +198,20 @@ export default function ProductPageContent({
     useEffect(() => {
         if (product && trackedViewProductIdRef.current !== product.id) {
             trackedViewProductIdRef.current = product.id;
-            const isPromo = checkPromo(product, initialIsPromo);
-            const price = (isPromo && product.preco_promocional) ? product.preco_promocional : product.preco;
+            const price = getUnitPriceWithCampaign(
+                {
+                    id: product.id,
+                    preco: product.preco,
+                    preco_promocional: product.preco_promocional,
+                    preco_pix: null,
+                    inicio_promocao: product.inicio_promocao,
+                    fim_promocao: product.fim_promocao,
+                    em_estoque: product.em_estoque,
+                },
+                'cartao_credito',
+                activeCampaign,
+                nowMs ?? undefined
+            );
             trackProductView(
                 String(product.id),
                 product.nome,
@@ -197,21 +219,26 @@ export default function ProductPageContent({
                 price
             );
         }
-    }, [product, initialIsPromo, checkPromo, trackProductView]);
+    }, [product, activeCampaign, nowMs, trackProductView]);
 
     const addItem = useCartStore((state: CartState) => state.addItem);
 
     const getDisplayedPrice = (p: Product, method: string) => {
-        const promoActive = checkPromo(p, p.id === product?.id ? initialIsPromo : undefined);
-        const promoPrice = (promoActive && p.preco_promocional && p.preco_promocional > 0 && p.preco_promocional < p.preco)
-            ? p.preco_promocional
-            : p.preco;
-
-        const normalizedMethod = method.toLowerCase();
-        if (normalizedMethod === 'pix' && p.preco_pix && p.preco_pix > 0 && p.preco_pix < p.preco) {
-            return Math.min(p.preco_pix, promoPrice);
-        }
-        return promoPrice;
+        const normalizedMethod = method.toLowerCase() === 'pix' ? 'pix' : 'cartao_credito';
+        return getUnitPriceWithCampaign(
+            {
+                id: p.id,
+                preco: p.preco,
+                preco_promocional: p.preco_promocional,
+                preco_pix: p.preco_pix,
+                inicio_promocao: p.inicio_promocao,
+                fim_promocao: p.fim_promocao,
+                em_estoque: p.em_estoque,
+            },
+            normalizedMethod,
+            activeCampaign,
+            nowMs ?? undefined
+        );
     };
 
     const addToCart = () => {
@@ -330,15 +357,46 @@ export default function ProductPageContent({
     const isLongDescription = Boolean(product.descricao && product.descricao.length > MAX_DESC_LENGTH);
 
     const isPromo = checkPromo(product, initialIsPromo);
-    const cardPrice = (isPromo && product.preco_promocional && product.preco_promocional > 0 && product.preco_promocional < product.preco)
-        ? product.preco_promocional
-        : product.preco;
+    const effectiveNow = nowMs ?? undefined;
+    const cardPrice = getUnitPriceWithCampaign(
+        {
+            id: product.id,
+            preco: product.preco,
+            preco_promocional: product.preco_promocional,
+            preco_pix: null,
+            inicio_promocao: product.inicio_promocao,
+            fim_promocao: product.fim_promocao,
+            em_estoque: product.em_estoque,
+        },
+        'cartao_credito',
+        activeCampaign,
+        effectiveNow
+    );
+    const hasStandardDiscount = cardPrice < product.preco;
+    const standardDiscountPercent = hasStandardDiscount
+        ? Math.round(((product.preco - cardPrice) / product.preco) * 100)
+        : 0;
     const hasPixDiscount = Boolean(product.preco_pix && product.preco_pix > 0 && product.preco_pix < cardPrice);
     const pixPrice = hasPixDiscount ? product.preco_pix! : cardPrice;
-    const bestPrice = hasPixDiscount ? pixPrice : cardPrice;
-    const descontoPercentual = bestPrice < product.preco
-        ? Math.round(((product.preco - bestPrice) / product.preco) * 100)
+    const pixDiscountPercent = hasPixDiscount
+        ? Math.round(((cardPrice - pixPrice) / cardPrice) * 100)
         : 0;
+
+    const merchantProductInput = { ...product, variants };
+    const resolvedAvailability = resolveMerchantAvailability(merchantProductInput);
+    const resolvedHandlingTime = resolveMerchantHandlingTime(merchantProductInput);
+    const formattedAvailabilityDate = resolvedAvailability.availabilityDate
+        ? new Date(resolvedAvailability.availabilityDate).toLocaleDateString('pt-BR', { timeZone: 'UTC' })
+        : null;
+    const handlingTimeLabel =
+        resolvedHandlingTime.minHandlingTime === resolvedHandlingTime.maxHandlingTime
+            ? resolvedHandlingTime.minHandlingTime === 0
+                ? 'envio imediato no mesmo dia útil'
+                : resolvedHandlingTime.minHandlingTime === 1
+                    ? 'preparo em 1 dia útil'
+                    : `preparo em ${resolvedHandlingTime.minHandlingTime} dias úteis`
+            : `preparo em ${resolvedHandlingTime.minHandlingTime} a ${resolvedHandlingTime.maxHandlingTime} dias úteis`;
+
     const resolvedCategoryName = categoryName ?? (product.categoria_id ? categories?.find((c: any) => c.id === product.categoria_id)?.nome : null);
 
     return (
@@ -372,9 +430,9 @@ export default function ProductPageContent({
                         onTouchMove={onTouchMove}
                         onTouchEnd={onTouchEnd}
                     >
-                        {isPromo && (
+                        {hasStandardDiscount && standardDiscountPercent > 0 && (
                             <div style={{ position: 'absolute', top: '15px', left: '15px', backgroundColor: 'var(--cor-destaque)', color: '#000', padding: '6px 12px', fontWeight: '900', borderRadius: '6px', zIndex: 10, fontSize: '0.9rem', boxShadow: '0 4px 10px rgba(0,0,0,0.5)' }}>
-                                {descontoPercentual}% OFF
+                                {standardDiscountPercent}% OFF
                             </div>
                         )}
 
@@ -671,10 +729,18 @@ export default function ProductPageContent({
                         </button>
                     </div>
 
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', marginBottom: '18px' }}>
-                        {!product.em_estoque ? (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', marginBottom: '10px' }}>
+                        {resolvedAvailability.availability === 'out_of_stock' ? (
                             <p className="status-estoque-detalhe fora-de-estoque" style={{ display: 'inline-block', padding: '6px 12px', borderRadius: '999px', fontSize: '0.85rem', fontWeight: 'bold', backgroundColor: 'rgba(220, 53, 69, 0.15)', color: '#f87171', border: '1px solid rgba(220, 53, 69, 0.3)' }}>
                                 ✕ Fora de Estoque
+                            </p>
+                        ) : resolvedAvailability.availability === 'preorder' ? (
+                            <p className="status-estoque-detalhe sob-encomenda" style={{ display: 'inline-block', padding: '6px 12px', borderRadius: '999px', fontSize: '0.85rem', fontWeight: 'bold', backgroundColor: 'rgba(245, 158, 11, 0.15)', color: '#fbbf24', border: '1px solid rgba(245, 158, 11, 0.35)' }}>
+                                📦 Pré-venda{formattedAvailabilityDate ? ` · Envio em ${formattedAvailabilityDate}` : ''}
+                            </p>
+                        ) : resolvedAvailability.availability === 'backorder' ? (
+                            <p className="status-estoque-detalhe sob-encomenda" style={{ display: 'inline-block', padding: '6px 12px', borderRadius: '999px', fontSize: '0.85rem', fontWeight: 'bold', backgroundColor: 'rgba(245, 158, 11, 0.15)', color: '#fbbf24', border: '1px solid rgba(245, 158, 11, 0.35)' }}>
+                                📦 Sob Encomenda{formattedAvailabilityDate ? ` · Previsão ${formattedAvailabilityDate}` : ''}
                             </p>
                         ) : isProntaEntrega(product) ? (
                             <p className="status-estoque-detalhe em-estoque" style={{ display: 'inline-block', padding: '6px 12px', borderRadius: '999px', fontSize: '0.85rem', fontWeight: 'bold', backgroundColor: 'rgba(40, 167, 69, 0.15)', color: '#4ade80', border: '1px solid rgba(40, 167, 69, 0.3)' }}>
@@ -685,49 +751,54 @@ export default function ProductPageContent({
                                 📦 Sob Encomenda
                             </p>
                         )}
-                        <SavingsBadge originalPrice={product.preco} promotionalPrice={isPromo ? cardPrice : null} />
+                        <SavingsBadge originalPrice={product.preco} promotionalPrice={hasStandardDiscount ? cardPrice : null} />
                     </div>
 
+                    {resolvedAvailability.availability !== 'out_of_stock' && (
+                        <p style={{ fontSize: '0.85rem', color: '#a1a1aa', margin: '0 0 14px 0' }}>
+                            Prazo de despacho: <strong style={{ color: '#e4e4e7' }}>{handlingTimeLabel}</strong>
+                            {formattedAvailabilityDate && (resolvedAvailability.availability === 'preorder' || resolvedAvailability.availability === 'backorder')
+                                ? ` · Disponível em ${formattedAvailabilityDate}`
+                                : ''}
+                        </p>
+                    )}
+
                     <div className="produto-detalhe-preco" style={{ margin: '10px 0 25px 0' }}>
-                        {hasPixDiscount ? (
-                            <>
-                                {isPromo && (
-                                    <span className="preco-antigo" style={{ fontSize: '1.1rem', color: '#888', textDecoration: 'line-through', display: 'block', marginBottom: '2px' }}>
-                                        De R$ {product.preco.toFixed(2).replace('.', ',')}
+                        {hasStandardDiscount && (
+                            <span className="preco-antigo" style={{ fontSize: '1.1rem', color: '#888', textDecoration: 'line-through', display: 'block', marginBottom: '2px' }}>
+                                De R$ {product.preco.toFixed(2).replace('.', ',')}
+                            </span>
+                        )}
+                        <span className="preco-novo" style={{ fontSize: '2.5rem', fontWeight: '900', color: '#fff', display: 'block', lineHeight: 1.1 }}>
+                            R$ {cardPrice.toFixed(2).replace('.', ',')}
+                        </span>
+                        <p style={{ fontSize: '0.95rem', color: '#ccc', marginTop: '6px', marginBottom: 0 }}>
+                            em até 12x no cartão
+                        </p>
+                        {hasPixDiscount && (
+                            <div
+                                style={{
+                                    marginTop: '10px',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    flexWrap: 'wrap',
+                                    backgroundColor: 'rgba(34, 197, 94, 0.15)',
+                                    color: '#4ade80',
+                                    border: '1px solid rgba(34, 197, 94, 0.35)',
+                                    padding: '8px 12px',
+                                    borderRadius: '8px',
+                                    fontSize: '0.95rem',
+                                    fontWeight: '700',
+                                }}
+                            >
+                                <span>R$ {pixPrice.toFixed(2).replace('.', ',')} no PIX</span>
+                                {pixDiscountPercent > 0 && (
+                                    <span style={{ color: '#86efac', fontWeight: '600' }}>
+                                        — Economize {pixDiscountPercent}% pagando no PIX
                                     </span>
                                 )}
-                                <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px', flexWrap: 'wrap' }}>
-                                    <span className="preco-novo" style={{ fontSize: '2.5rem', fontWeight: '900', color: '#fff' }}>
-                                        R$ {pixPrice.toFixed(2).replace('.', ',')}
-                                    </span>
-                                    <span style={{ backgroundColor: 'rgba(34, 197, 94, 0.15)', color: '#4ade80', border: '1px solid rgba(34, 197, 94, 0.3)', padding: '4px 8px', borderRadius: '6px', fontSize: '0.85rem', fontWeight: '700' }}>
-                                        no PIX
-                                    </span>
-                                </div>
-                                <p style={{ fontSize: '0.95rem', color: '#ccc', marginTop: '8px' }}>
-                                    ou <strong style={{ color: '#fff' }}>R$ {cardPrice.toFixed(2).replace('.', ',')}</strong> em até 12x no cartão
-                                </p>
-                            </>
-                        ) : (
-                            <>
-                                {isPromo ? (
-                                    <div style={{ display: 'flex', flexDirection: 'column' }}>
-                                        <span className="preco-antigo" style={{ fontSize: '1.1rem', color: '#888', textDecoration: 'line-through' }}>
-                                            De R$ {product.preco.toFixed(2).replace('.', ',')}
-                                        </span>
-                                        <span className="preco-novo" style={{ fontSize: '2.5rem', fontWeight: '900', color: '#fff' }}>
-                                            R$ {cardPrice.toFixed(2).replace('.', ',')}
-                                        </span>
-                                    </div>
-                                ) : (
-                                    <span className="preco-normal" style={{ fontSize: '2.5rem', fontWeight: '900', color: '#fff' }}>
-                                        R$ {cardPrice.toFixed(2).replace('.', ',')}
-                                    </span>
-                                )}
-                                <p style={{ fontSize: '0.95rem', color: '#ccc', marginTop: '8px' }}>
-                                    em até 12x no cartão
-                                </p>
-                            </>
+                            </div>
                         )}
                         <PaymentMethods showLabel={true} compact={false} />
                     </div>
@@ -787,11 +858,15 @@ export default function ProductPageContent({
                     <div style={{ marginTop: '16px', padding: '14px 16px', borderRadius: '10px', background: 'linear-gradient(135deg, rgba(255, 107, 0, 0.12) 0%, rgba(255, 107, 0, 0.06) 100%)', border: '1px solid rgba(255, 107, 0, 0.25)' }}>
                         <div style={{ fontWeight: 800, color: 'white', marginBottom: '6px' }}>Compra rápida e segura</div>
                         <div style={{ color: '#ffd2ae', fontSize: '0.92rem', lineHeight: 1.6 }}>
-                            {!product.em_estoque
+                            {resolvedAvailability.availability === 'out_of_stock'
                                 ? 'Produto temporariamente esgotado. Clique em "Avise-me quando chegar" para ser avisado no WhatsApp assim que retornar.'
-                                : isProntaEntrega(product)
-                                    ? 'Pronta entrega com envio rápido, pagamento confiável e atendimento direto no WhatsApp para você comprar com mais praticidade.'
-                                    : 'Produção sob encomenda com envio seguro para todo o Brasil, pagamento confiável e atendimento direto no WhatsApp.'}
+                                : resolvedAvailability.availability === 'preorder'
+                                    ? `Pré-venda com ${handlingTimeLabel}${formattedAvailabilityDate ? ` (envio previsto a partir de ${formattedAvailabilityDate})` : ''}, pagamento confiável e atendimento direto no WhatsApp.`
+                                    : resolvedAvailability.availability === 'backorder'
+                                        ? `Produção sob encomenda com ${handlingTimeLabel}${formattedAvailabilityDate ? ` (previsão ${formattedAvailabilityDate})` : ''}, envio seguro para todo o Brasil e atendimento direto no WhatsApp.`
+                                        : isProntaEntrega(product)
+                                            ? `Pronta entrega com ${handlingTimeLabel}, envio rápido, pagamento confiável e atendimento direto no WhatsApp para você comprar com mais praticidade.`
+                                            : `Produção sob encomenda com ${handlingTimeLabel}, envio seguro para todo o Brasil, pagamento confiável e atendimento direto no WhatsApp.`}
                         </div>
                     </div>
 
@@ -862,7 +937,7 @@ export default function ProductPageContent({
                             const isVideo = mediaUrl.includes('.mp4') || mediaUrl.includes('.webm') || !!rel.video;
                             const finalVideoUrl = rel.video || (isVideo ? mediaUrl : null);
 
-                            const relPrice = (checkPromo(rel) && rel.preco_promocional) ? rel.preco_promocional : rel.preco;
+                            const relPrice = getDisplayedPrice(rel, 'cartao_credito');
 
                             return (
                                 <Link
@@ -895,7 +970,7 @@ export default function ProductPageContent({
                                     </div>
                                     <h3 style={{ fontSize: '0.95rem', margin: '0 0 10px 0', color: '#eee', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{rel.nome}</h3>
                                     <p style={{ color: 'var(--cor-destaque)', fontWeight: 'bold', fontSize: '1.1rem', margin: 0 }}>
-                                        R$ {((checkPromo(rel) && rel.preco_promocional ? rel.preco_promocional : rel.preco)).toFixed(2).replace('.', ',')}
+                                        R$ {relPrice.toFixed(2).replace('.', ',')}
                                     </p>
                                 </Link>
                             );

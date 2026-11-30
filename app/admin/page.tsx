@@ -23,6 +23,9 @@ const ConfigManager = dynamic(() => import('@/components/admin/ConfigManager'), 
 const B2BMediaManager = dynamic(() => import('@/components/admin/B2BMediaManager'), {
     loading: () => <div className="text-center py-8 text-neutral-400">Carregando mídia B2B...</div>,
 });
+const MerchantDiagnosticsManager = dynamic(() => import('@/components/admin/MerchantDiagnosticsManager'), {
+    loading: () => <div className="text-center py-8 text-neutral-400">Carregando diagnóstico Merchant...</div>,
+});
 
 export default function AdminPage() {
     const [isAuthenticated, setIsAuthenticated] = useState(false);
@@ -31,6 +34,7 @@ export default function AdminPage() {
     const [error, setError] = useState('');
     const [activeTab, setActiveTab] = useState('produtos');
     const [showPassword, setShowPassword] = useState(false);
+    const [merchantEditTarget, setMerchantEditTarget] = useState<{ productId: number; tab: 'merchant' } | null>(null);
 
     useEffect(() => {
         const checkAdminAuth = async () => {
@@ -178,16 +182,36 @@ export default function AdminPage() {
                 >
                     Mídia B2B
                 </button>
+                <button
+                    className={`btn ${activeTab === 'merchant' ? '' : 'btn-secundario'}`}
+                    onClick={() => setActiveTab('merchant')}
+                >
+                    Merchant Center
+                </button>
             </div>
 
             <div className="admin-content">
-                {activeTab === 'produtos' && <ProductManager />}
+                {activeTab === 'produtos' && (
+                    <ProductManager
+                        initialEditProductId={merchantEditTarget?.productId ?? null}
+                        initialModalTab={merchantEditTarget?.tab ?? 'geral'}
+                        onConsumeInitialEdit={() => setMerchantEditTarget(null)}
+                    />
+                )}
                 {activeTab === 'rifas' && <RifaManager />}
                 {activeTab === 'cupons' && <CouponManager />}
                 {activeTab === 'campanhas' && <CampaignManager />}
                 {activeTab === 'categorias' && <CategoryManager />}
                 {activeTab === 'config' && <ConfigManager />}
                 {activeTab === 'b2b-media' && <B2BMediaManager />}
+                {activeTab === 'merchant' && (
+                    <MerchantDiagnosticsManager
+                        onEditProduct={(productId) => {
+                            setMerchantEditTarget({ productId, tab: 'merchant' });
+                            setActiveTab('produtos');
+                        }}
+                    />
+                )}
             </div>
         </div>
     );

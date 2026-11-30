@@ -1,9 +1,13 @@
 import React from 'react';
-import { buildStorageUrl, isLegacyDeadStorageUrl, siteConfig } from '@/lib/site-config';
-import { getProductTaxonomy } from '@/lib/taxonomy';
+import { siteConfig } from '@/lib/site-config';
 import { getCanonicalProductSlug } from '@/utils/slugify';
-import { isProntaEntrega } from '@/utils/productAvailability';
-import { isProductPromoActive } from '@/lib/checkout-pricing';
+import { isProductPromoActive, type ActiveCampaignForPricing } from '@/lib/checkout-pricing';
+import {
+  cleanMerchantText,
+  resolveMerchantOffer,
+  type MerchantProductInput,
+  type ResolvedMerchantOffer,
+} from '@/lib/merchant';
 
 /**
  * MOTOR DE DADOS ESTRUTURADOS - GRINGA STYLE
@@ -212,67 +216,33 @@ const resolveOfferDates = (dateInput?: string | null): { validFrom: string; pric
   };
 };
 
-// 5. Product: Schema dinâmico com Rich Snippets completos
-export interface ProductData {
-  id: number;
-  nome: string;
-  descricao?: string;
-  preco: number;
-  preco_promocional?: number | null;
-  inicio_promocao?: string | null;
-  fim_promocao?: string | null;
-  categoria_id?: number | null;
-  tags?: string[] | null;
-  em_estoque?: boolean;
-  imagens?: string[] | null;
-  media_urls?: string[] | null;
-  slug?: string;
-  variants?: any;
-  marca?: string;
-  gtin13?: string;
-  created_at?: string;
-  updated_at?: string;
-}
-
-const resolveProductImages = (product: ProductData): string[] => {
-  const rawList = [
-    ...(Array.isArray(product.media_urls) ? product.media_urls : []),
-    ...(Array.isArray(product.imagens) ? product.imagens : []),
-  ];
-
-  const validImages: string[] = [];
-  const seen = new Set<string>();
-
-  for (const raw of rawList) {
-    if (typeof raw !== 'string') continue;
-    const trimmed = raw.trim();
-    if (!trimmed || /\.(mp4|webm|mov|ogg|avi|mkv)($|\?)/i.test(trimmed)) continue;
-    if (isLegacyDeadStorageUrl(trimmed)) continue;
-
-    let fullUrl = trimmed;
-    if (!fullUrl.startsWith('http')) {
-      fullUrl = fullUrl.startsWith('/') ? `${SITE_URL}${fullUrl}` : buildStorageUrl(fullUrl);
-    }
-
-    if (fullUrl && !seen.has(fullUrl)) {
-      seen.add(fullUrl);
-      validImages.push(fullUrl);
-      if (validImages.length >= 4) break;
-    }
-  }
-
-  if (validImages.length === 0) {
-    return [`${SITE_URL}/imagens/logo_gringa_style.png`];
-  }
-
-  return validImages;
+const resolveFutureUtcDate = (dateInput?: string | null, now = Date.now()): string | null => {
+  if (!dateInput) return null;
+  const parsed = new Date(dateInput);
+  if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= now) return null;
+  return formatUtcDate(parsed);
 };
 
-const buildShippingDetails = (prontaEntrega: boolean) => ({
+// 5. Product: Schema dinâmico com Rich Snippets completos
+export interface ProductData extends Omit<MerchantProductInput, 'variants'> {
+  id: number;
+  nome: string;
+  descricao?: string | null;
+  preco: number;
+  variants?: any;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+const buildShippingDetails = (
+  minHandlingTime: number,
+  maxHandlingTime: number,
+  shippingPrice: string
+) => ({
   '@type': 'OfferShippingDetails',
   'shippingRate': {
     '@type': 'MonetaryAmount',
-    'value': '28.90',
+    'value': shippingPrice,
     'currency': 'BRL'
   },
   'shippingDestination': {
@@ -283,8 +253,8 @@ const buildShippingDetails = (prontaEntrega: boolean) => ({
     '@type': 'ShippingDeliveryTime',
     'handlingTime': {
       '@type': 'QuantitativeValue',
-      'minValue': prontaEntrega ? 1 : 5,
-      'maxValue': prontaEntrega ? 2 : 10,
+      'minValue': minHandlingTime,
+      'maxValue': maxHandlingTime,
       'unitCode': 'd'
     },
     'transitTime': {
@@ -296,99 +266,186 @@ const buildShippingDetails = (prontaEntrega: boolean) => ({
   }
 });
 
-export const ProductSchema = ({
-  product,
-  referenceDate,
-}: {
-  product: ProductData;
-  referenceDate?: string;
-}) => {
-  const productImages = resolveProductImages(product);
-  const hasPromo = isProductPromoActive(product);
-  const precoNumerico = Number(hasPromo ? product.preco_promocional : product.preco) || 0;
-  const precoFormatado = precoNumerico.toFixed(2);
-  const canonicalSlug = getCanonicalProductSlug(product);
-  const productUrl = `${SITE_URL}/produto/${canonicalSlug}`;
-  const prontaEntrega = isProntaEntrega(product);
+const buildMerchantReturnPolicy = () => ({
+  '@type': 'MerchantReturnPolicy',
+  'applicableCountry': 'BR',
+  'returnPolicyCategory': 'https://schema.org/MerchantReturnFiniteReturnWindow',
+  'merchantReturnDays': 7,
+  'returnMethod': 'https://schema.org/ReturnByMail',
+  'returnFees': 'https://schema.org/FreeReturn',
+  'merchantReturnLink': `${SITE_URL}/devolucao-e-reembolso`
+});
 
-  const { validFrom, priceValidUntil } = resolveOfferDates(
+const buildSellerOrganization = () => ({
+  '@type': 'Organization',
+  'name': 'Gringa Style',
+  'url': SITE_URL
+});
+
+function resolveSchemaPriceValidUntil(
+  product: Pick<ProductData, 'preco_promocional' | 'inicio_promocao' | 'fim_promocao' | 'created_at' | 'updated_at'>,
+  resolved: ResolvedMerchantOffer,
+  referenceDate: string | undefined,
+  activeCampaign: ActiveCampaignForPricing | null | undefined,
+  now: number
+): { validFrom: string; priceValidUntil: string } {
+  const baseDates = resolveOfferDates(
     referenceDate || product.updated_at || product.created_at
   );
 
-  const merchantReturnPolicy = {
-    '@type': 'MerchantReturnPolicy',
-    'applicableCountry': 'BR',
-    'returnPolicyCategory': 'https://schema.org/MerchantReturnFiniteReturnWindow',
-    'merchantReturnDays': 7,
-    'returnMethod': 'https://schema.org/ReturnByMail',
-    'returnFees': 'https://schema.org/FreeReturn',
-    'merchantReturnLink': `${SITE_URL}/devolucao-e-reembolso`
+  if (resolved.salePrice === null) {
+    return baseDates;
+  }
+
+  const rawPromo =
+    product.preco_promocional !== null && product.preco_promocional !== undefined
+      ? Number(product.preco_promocional)
+      : null;
+
+  const productPromoIsWinning =
+    rawPromo !== null &&
+    Number.isFinite(rawPromo) &&
+    isProductPromoActive(
+      {
+        preco: resolved.regularPrice,
+        preco_promocional: rawPromo,
+        inicio_promocao: product.inicio_promocao ?? null,
+        fim_promocao: product.fim_promocao ?? null,
+      },
+      now
+    ) &&
+    rawPromo <= resolved.effectivePrice;
+
+  const promoEnd = productPromoIsWinning
+    ? resolveFutureUtcDate(product.fim_promocao, now) ?? resolveFutureUtcDate(activeCampaign?.data_fim, now)
+    : resolveFutureUtcDate(activeCampaign?.data_fim, now) ?? resolveFutureUtcDate(product.fim_promocao, now);
+
+  return {
+    validFrom: baseDates.validFrom,
+    priceValidUntil: promoEnd ?? baseDates.priceValidUntil,
   };
+}
 
-  const seller = {
-    '@type': 'Organization',
-    'name': 'Gringa Style',
-    'url': SITE_URL
-  };
+function buildProductJsonLd(
+  product: ProductData,
+  options?: {
+    referenceDate?: string;
+    activeCampaign?: ActiveCampaignForPricing | null;
+    now?: number;
+    includeContextAndId?: boolean;
+  }
+) {
+  const now = options?.now ?? Date.now();
+  const resolved = resolveMerchantOffer(product as MerchantProductInput, {
+    siteUrl: SITE_URL,
+    activeCampaign: options?.activeCampaign,
+    now,
+  });
 
-  const shippingDetails = buildShippingDetails(prontaEntrega);
+  const images = resolved.imageLink
+    ? [resolved.imageLink, ...resolved.additionalImageLinks]
+    : [`${SITE_URL}/imagens/logo_gringa_style.png`];
 
-  const baseOffer: any = {
+  const { validFrom, priceValidUntil } = resolveSchemaPriceValidUntil(
+    product,
+    resolved,
+    options?.referenceDate,
+    options?.activeCampaign,
+    now
+  );
+
+  const effectivePriceStr = resolved.effectivePrice.toFixed(2);
+  const regularPriceStr = resolved.regularPrice.toFixed(2);
+
+  const offer: Record<string, unknown> = {
     '@type': 'Offer',
-    'url': productUrl,
+    'url': resolved.link,
     'priceCurrency': 'BRL',
-    'price': precoFormatado,
-    'itemCondition': 'https://schema.org/NewCondition',
-    'availability': product.em_estoque ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+    'price': effectivePriceStr,
+    'itemCondition': resolved.conditionSchemaOrg,
+    'availability': resolved.availabilitySchemaOrg,
     'validFrom': validFrom,
     'priceValidUntil': priceValidUntil,
-    'hasMerchantReturnPolicy': merchantReturnPolicy,
-    'shippingDetails': shippingDetails,
-    'seller': seller,
-    ...(hasPromo && {
-      'priceSpecification': [
-        {
-          '@type': 'UnitPriceSpecification',
-          'price': Number(product.preco).toFixed(2),
-          'priceCurrency': 'BRL',
-          'priceType': 'https://schema.org/ListPrice'
-        },
-        {
-          '@type': 'UnitPriceSpecification',
-          'price': precoFormatado,
-          'priceCurrency': 'BRL',
-          'priceType': 'https://schema.org/SalePrice'
+    'hasMerchantReturnPolicy': buildMerchantReturnPolicy(),
+    'shippingDetails': buildShippingDetails(
+      resolved.minHandlingTime,
+      resolved.maxHandlingTime,
+      resolved.estimatedShippingPrice.toFixed(2)
+    ),
+    'seller': buildSellerOrganization(),
+    ...(resolved.salePrice !== null
+      ? {
+          'priceSpecification': [
+            {
+              '@type': 'UnitPriceSpecification',
+              'price': regularPriceStr,
+              'priceCurrency': 'BRL',
+              'priceType': 'https://schema.org/ListPrice'
+            },
+            {
+              '@type': 'UnitPriceSpecification',
+              'price': effectivePriceStr,
+              'priceCurrency': 'BRL',
+              'priceType': 'https://schema.org/SalePrice'
+            }
+          ]
         }
-      ]
-    })
+      : {})
   };
 
-  const brandName = product.marca || 'Gringa Style';
-  const gtin = product.gtin13 ? { gtin13: product.gtin13 } : {};
+  const descriptionText =
+    cleanMerchantText(product.merchant_description) ||
+    cleanText(product.descricao ?? undefined) ||
+    `Compre ${resolved.title} com qualidade profissional e envio para todo o Brasil na Gringa Style.`;
 
-  // Dados estruturados do produto para Google Search & Merchant Center (sem avaliações artificiais)
-  const cleanedName = cleanText(product.nome);
-  const taxonomy = getProductTaxonomy(cleanedName);
-  const mpnCode = `GS-${String(product.id).padStart(3, '0')}`;
+  const gtinProps: Record<string, string> = {};
+  if (resolved.gtin && resolved.identifierExists === 'yes') {
+    if (resolved.gtin.length === 13) {
+      gtinProps.gtin13 = resolved.gtin;
+    } else {
+      gtinProps.gtin = resolved.gtin;
+    }
+  }
 
-  const schema: any = {
-    '@context': 'https://schema.org',
+  return {
+    ...(options?.includeContextAndId
+      ? {
+          '@context': 'https://schema.org',
+          '@id': `${resolved.link}#product`,
+        }
+      : {}),
     '@type': 'Product',
-    '@id': `${productUrl}#product`,
-    'name': cleanedName,
-    'description': cleanText(product.descricao) || `Compre ${cleanedName} com qualidade profissional e envio para todo o Brasil na Gringa Style.`,
-    'image': productImages,
-    'url': productUrl,
-    'sku': String(product.id),
-    'mpn': mpnCode,
-    'category': taxonomy.schemaCategory,
-    'brand': {
-      '@type': 'Brand',
-      'name': brandName
-    },
-    ...gtin,
-    'offers': baseOffer
+    'name': resolved.title,
+    'description': descriptionText,
+    'image': images.length === 1 && !options?.includeContextAndId ? images[0] : images,
+    'url': resolved.link,
+    'sku': resolved.id,
+    'category': resolved.schemaCategory,
+    ...(resolved.brand ? { brand: { '@type': 'Brand', name: resolved.brand } } : {}),
+    ...(resolved.manufacturer ? { manufacturer: { '@type': 'Organization', name: resolved.manufacturer } } : {}),
+    ...(resolved.mpn && resolved.identifierExists === 'yes' ? { mpn: resolved.mpn } : {}),
+    ...gtinProps,
+    ...(resolved.color ? { color: resolved.color } : {}),
+    ...(resolved.size ? { size: resolved.size } : {}),
+    ...(resolved.material ? { material: resolved.material } : {}),
+    'offers': offer,
   };
+}
+
+export const ProductSchema = ({
+  product,
+  referenceDate,
+  activeCampaign,
+}: {
+  product: ProductData;
+  referenceDate?: string;
+  activeCampaign?: ActiveCampaignForPricing | null;
+}) => {
+  const schema = buildProductJsonLd(product, {
+    referenceDate,
+    activeCampaign,
+    includeContextAndId: true,
+  });
 
   return (
     <script
@@ -399,23 +456,14 @@ export const ProductSchema = ({
 };
 
 // 6. ItemList: Para vitrines, categorias e páginas de busca
-export interface ItemListProduct {
+export interface ItemListProduct extends Omit<MerchantProductInput, 'variants'> {
   id: number;
   nome: string;
-  descricao?: string;
+  descricao?: string | null;
   preco: number;
-  preco_promocional?: number | null;
-  inicio_promocao?: string | null;
-  fim_promocao?: string | null;
-  em_estoque?: boolean;
-  tags?: string[] | null;
-  imagens?: string[] | null;
-  media_urls?: string[] | null;
-  slug?: string;
-  marca?: string;
-  gtin13?: string;
-  created_at?: string;
-  updated_at?: string;
+  variants?: any;
+  created_at?: string | null;
+  updated_at?: string | null;
 }
 
 export const ItemListSchema = ({
@@ -423,95 +471,23 @@ export const ItemListSchema = ({
   pageUrl,
   name,
   referenceDate,
+  activeCampaign,
 }: {
   products: ItemListProduct[];
   pageUrl: string;
   name?: string;
   referenceDate?: string;
+  activeCampaign?: ActiveCampaignForPricing | null;
 }) => {
-
-  const merchantReturnPolicy = {
-    '@type': 'MerchantReturnPolicy',
-    'applicableCountry': 'BR',
-    'returnPolicyCategory': 'https://schema.org/MerchantReturnFiniteReturnWindow',
-    'merchantReturnDays': 7,
-    'returnMethod': 'https://schema.org/ReturnByMail',
-    'returnFees': 'https://schema.org/FreeReturn',
-    'merchantReturnLink': `${SITE_URL}/devolucao-e-reembolso`
-  };
-
-  const seller = {
-    '@type': 'Organization',
-    'name': 'Gringa Style',
-    'url': SITE_URL
-  };
-
-  const listItems = products.slice(0, 20).map((product, index) => {
-    const images = resolveProductImages(product);
-    const imageUrl = images[0] || `${SITE_URL}/imagens/logo_gringa_style.png`;
-    const cleanedName = cleanText(product.nome);
-
-    const hasPromo = isProductPromoActive(product);
-    const precoNumerico = Number(hasPromo ? product.preco_promocional : product.preco) || 0;
-    const precoFormatado = precoNumerico.toFixed(2);
-
-    const canonicalSlug = getCanonicalProductSlug(product);
-    const productUrl = `${SITE_URL}/produto/${canonicalSlug}`;
-    const taxonomy = getProductTaxonomy(cleanedName);
-    const mpnCode = `GS-${String(product.id).padStart(3, '0')}`;
-    const { validFrom, priceValidUntil } = resolveOfferDates(
-      referenceDate || product.updated_at || product.created_at
-    );
-
-    return {
-      '@type': 'ListItem',
-      position: index + 1,
-      item: {
-        '@type': 'Product',
-        'name': cleanedName,
-        'image': imageUrl,
-        'description': cleanText(product.descricao) || `Compre ${cleanedName} na Gringa Style`,
-        'sku': String(product.id),
-        'mpn': mpnCode,
-        'url': productUrl,
-        'category': taxonomy.schemaCategory,
-        'brand': {
-          '@type': 'Brand',
-          'name': product.marca || 'Gringa Style'
-        },
-        ...(product.gtin13 ? { gtin13: product.gtin13 } : {}),
-        'offers': {
-          '@type': 'Offer',
-          'url': productUrl,
-          'priceCurrency': 'BRL',
-          'price': precoFormatado,
-          'itemCondition': 'https://schema.org/NewCondition',
-          'availability': product.em_estoque ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
-          'validFrom': validFrom,
-          'priceValidUntil': priceValidUntil,
-          'hasMerchantReturnPolicy': merchantReturnPolicy,
-          'shippingDetails': buildShippingDetails(isProntaEntrega(product)),
-          'seller': seller,
-          ...(hasPromo && {
-            'priceSpecification': [
-              {
-                '@type': 'UnitPriceSpecification',
-                'price': Number(product.preco).toFixed(2),
-                'priceCurrency': 'BRL',
-                'priceType': 'https://schema.org/ListPrice'
-              },
-              {
-                '@type': 'UnitPriceSpecification',
-                'price': precoFormatado,
-                'priceCurrency': 'BRL',
-                'priceType': 'https://schema.org/SalePrice'
-              }
-            ]
-          })
-        }
-      }
-    };
-  });
+  const listItems = products.slice(0, 20).map((product, index) => ({
+    '@type': 'ListItem',
+    position: index + 1,
+    item: buildProductJsonLd(product, {
+      referenceDate,
+      activeCampaign,
+      includeContextAndId: false,
+    }),
+  }));
 
   const schema = {
     '@context': 'https://schema.org',

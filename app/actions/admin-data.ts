@@ -2,9 +2,20 @@
 
 import { revalidatePath, revalidateTag, updateTag } from 'next/cache';
 import { isAdminAuthenticated } from '@/lib/admin-auth';
+import { getActiveCampaign } from '@/lib/campaign-service';
 import { createSupabaseAdminClient } from '@/lib/supabase-admin';
 import { clearProductServiceCache, isColumnMissingError } from '@/lib/product-service';
 import { submitToIndexNow } from '@/lib/indexnow';
+import {
+    isValidGtin,
+    MERCHANT_AGE_GROUPS,
+    MERCHANT_AVAILABILITIES,
+    MERCHANT_COLUMNS,
+    MERCHANT_CONDITIONS,
+    MERCHANT_GENDERS,
+    validateMerchantCatalog,
+    type MerchantProductInput,
+} from '@/lib/merchant';
 import { siteConfig } from '@/lib/site-config';
 import { applyProntaEntregaToTags } from '@/utils/productAvailability';
 import { getCanonicalProductSlug } from '@/utils/slugify';
@@ -90,6 +101,84 @@ function optionalDateIso(value: unknown, name: string): string | null {
         throw new Error(`${name} inválida.`);
     }
     return new Date(timestamp).toISOString();
+}
+
+function optionalText(value: unknown, name: string, maxLength: number): string | null {
+    if (value == null) return null;
+    if (typeof value !== 'string') throw new Error(`${name} inválido.`);
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (trimmed.length > maxLength) throw new Error(`${name} inválido.`);
+    return trimmed;
+}
+
+function optionalEnum<T extends string>(value: unknown, name: string, allowed: readonly T[]): T | null {
+    if (value == null) return null;
+    if (typeof value !== 'string') throw new Error(`${name} inválido.`);
+    const trimmed = value.trim().toLowerCase();
+    if (!trimmed) return null;
+    if (!(allowed as readonly string[]).includes(trimmed)) {
+        throw new Error(`${name} inválido.`);
+    }
+    return trimmed as T;
+}
+
+function optionalInt(value: unknown, name: string, min: number, max: number): number | null {
+    if (value == null) return null;
+    if (typeof value === 'string' && !value.trim()) return null;
+    if (typeof value !== 'number' && typeof value !== 'string') {
+        throw new Error(`${name} inválido.`);
+    }
+    const num = typeof value === 'number' ? value : Number(value.trim());
+    if (!Number.isInteger(num) || num < min || num > max) {
+        throw new Error(`${name} inválido.`);
+    }
+    return num;
+}
+
+function optionalPositiveNumber(value: unknown, name: string, max: number): number | null {
+    if (value == null) return null;
+    if (typeof value === 'string' && !value.trim()) return null;
+    if (typeof value !== 'number' && typeof value !== 'string') {
+        throw new Error(`${name} inválido.`);
+    }
+    const num = typeof value === 'number' ? value : Number(value.trim());
+    if (!Number.isFinite(num) || num <= 0 || num > max) {
+        throw new Error(`${name} inválido.`);
+    }
+    return num;
+}
+
+function optionalBoolean(value: unknown, name: string): boolean | null {
+    if (value == null) return null;
+    if (typeof value !== 'boolean') throw new Error(`${name} inválido.`);
+    return value;
+}
+
+function validateVariants(value: unknown): { tipo: string; opcoes: string[] } | null {
+    if (value == null) return null;
+    if (typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('Variantes inválidas.');
+    }
+    const obj = value as Record<string, unknown>;
+    const tipo = text(obj.tipo, 'Tipo da variante', 80);
+    if (!Array.isArray(obj.opcoes) || obj.opcoes.length === 0 || obj.opcoes.length > 50) {
+        throw new Error('Opções de variante inválidas.');
+    }
+    const opcoes = obj.opcoes.map((opt) => text(opt, 'Opção de variante', 80));
+    return { tipo, opcoes };
+}
+
+function isAnyMissingColumnError(error: unknown): boolean {
+    if (isColumnMissingError(error)) return true;
+    if (!error || typeof error !== 'object') return false;
+    const err = error as { code?: unknown; message?: unknown };
+    if (err.code === 'PGRST204') return true;
+    if (typeof err.message === 'string') {
+        const msg = err.message.toLowerCase();
+        return msg.includes('schema cache') || msg.includes('does not exist');
+    }
+    return false;
 }
 
 function revalidateProducts(slug?: string, id?: number) {
@@ -180,6 +269,11 @@ function revalidateCampaigns() {
     revalidatePath('/', 'layout');
     revalidatePath('/loja', 'page');
     revalidatePath('/loja', 'layout');
+    revalidatePath('/produto/[id]', 'page');
+    revalidatePath('/categoria/[id]', 'page');
+    revalidatePath('/api/google-feed');
+    revalidatePath('/api/meta-feed');
+    revalidatePath('/api/pinterest-feed');
     revalidatePath('/admin', 'layout');
 }
 
@@ -222,18 +316,27 @@ export async function saveProduct(input: unknown, id?: number) {
             ? data.media_urls.map((url) => safeUrl(url, 'URL da mídia') as string)
             : (() => { throw new Error('Mídias inválidas.'); })();
 
+        const nome = text(data.nome, 'Nome', 200);
+        const slug = text(data.slug, 'Slug', 220);
+        const preco = numberValue(data.preco, 'Preço');
+        const precoPromocional =
+            data.preco_promocional == null ? null : numberValue(data.preco_promocional, 'Preço promocional');
+        if (precoPromocional != null && precoPromocional >= preco) {
+            throw new Error('O preço promocional deve ser menor que o preço normal.');
+        }
+
         const inicioPromocao = optionalDateIso(data.inicio_promocao, 'Data de início da promoção');
         const fimPromocao = optionalDateIso(data.fim_promocao, 'Data de término da promoção');
         if (inicioPromocao && fimPromocao && Date.parse(inicioPromocao) > Date.parse(fimPromocao)) {
             throw new Error('A data de início da promoção não pode ser posterior à data de término.');
         }
 
-        const payload = {
-            nome: text(data.nome, 'Nome', 200),
-            slug: text(data.slug, 'Slug', 220),
+        const payload: Record<string, unknown> = {
+            nome,
+            slug,
             descricao: text(data.descricao, 'Descrição', 10_000, true),
-            preco: numberValue(data.preco, 'Preço'),
-            preco_promocional: data.preco_promocional == null ? null : numberValue(data.preco_promocional, 'Preço promocional'),
+            preco,
+            preco_promocional: precoPromocional,
             preco_pix: data.preco_pix == null ? null : numberValue(data.preco_pix, 'Preço PIX'),
             categoria_id: data.categoria_id == null ? null : positiveId(Number(data.categoria_id)),
             tags: Array.isArray(data.tags) && data.tags.length <= 50 && data.tags.every((tag) => typeof tag === 'string' && tag.length <= 100)
@@ -242,10 +345,137 @@ export async function saveProduct(input: unknown, id?: number) {
             em_estoque: booleanValue(data.em_estoque, 'Estoque'),
             media_urls: mediaList,
             imagens: mediaList,
-            variants: data.variants == null ? null : data.variants,
+            variants: validateVariants(data.variants),
             inicio_promocao: inicioPromocao,
             fim_promocao: fimPromocao
         };
+
+        // Campos Merchant 2.0 (retrocompatível: omite campos undefined para não sobrescrever em chamadas parciais)
+        if (data.brand !== undefined) {
+            payload.brand = optionalText(data.brand, 'Marca (brand)', 120);
+        }
+        if (data.gtin !== undefined) {
+            const rawGtin = optionalText(data.gtin, 'GTIN / EAN', 32);
+            if (rawGtin !== null) {
+                const normalizedGtin = rawGtin.replace(/[\s-]/g, '');
+                if (!isValidGtin(normalizedGtin)) {
+                    throw new Error('GTIN / EAN inválido (verifique os dígitos e o dígito verificador GS1).');
+                }
+                payload.gtin = normalizedGtin;
+            } else {
+                payload.gtin = null;
+            }
+        }
+        if (data.mpn !== undefined) {
+            payload.mpn = optionalText(data.mpn, 'MPN', 120);
+        }
+        if (data.identifier_exists !== undefined) {
+            payload.identifier_exists = optionalBoolean(data.identifier_exists, 'Identificador existe');
+        }
+        if (data.condition !== undefined) {
+            payload.condition = optionalEnum(data.condition, 'Condição', MERCHANT_CONDITIONS);
+        }
+        if (data.manufacturer !== undefined) {
+            payload.manufacturer = optionalText(data.manufacturer, 'Fabricante', 120);
+        }
+        if (data.google_product_category !== undefined) {
+            payload.google_product_category = optionalText(data.google_product_category, 'Categoria Google', 300);
+        }
+        if (data.product_type !== undefined) {
+            payload.product_type = optionalText(data.product_type, 'Tipo de produto', 300);
+        }
+        if (data.merchant_title !== undefined) {
+            payload.merchant_title = optionalText(data.merchant_title, 'Título Merchant', 200);
+        }
+        if (data.merchant_description !== undefined) {
+            payload.merchant_description = optionalText(data.merchant_description, 'Descrição Merchant', 5000);
+        }
+        if (data.merchant_enabled !== undefined) {
+            payload.merchant_enabled = optionalBoolean(data.merchant_enabled, 'Merchant habilitado') ?? true;
+        }
+        if (data.merchant_image_url !== undefined) {
+            const normalizedImageInput =
+                typeof data.merchant_image_url === 'string' && !data.merchant_image_url.trim()
+                    ? null
+                    : data.merchant_image_url;
+            const merchantImageUrl = safeUrl(normalizedImageInput, 'Imagem principal do Merchant', true);
+            if (merchantImageUrl && /\.(mp4|webm|mov|ogg|avi|mkv)($|\?)/i.test(merchantImageUrl)) {
+                throw new Error('Imagem principal do Merchant não pode ser um arquivo de vídeo.');
+            }
+            payload.merchant_image_url = merchantImageUrl;
+        }
+
+        let availabilityValue: string | null | undefined;
+        if (data.availability !== undefined) {
+            availabilityValue = optionalEnum(data.availability, 'Disponibilidade Merchant', MERCHANT_AVAILABILITIES);
+            payload.availability = availabilityValue;
+        }
+        let availabilityDateValue: string | null | undefined;
+        if (data.availability_date !== undefined) {
+            availabilityDateValue = optionalDateIso(data.availability_date, 'Data de disponibilidade');
+            payload.availability_date = availabilityDateValue;
+        }
+        if (availabilityValue === 'preorder' && !availabilityDateValue) {
+            throw new Error('Produtos em pré-venda exigem data de disponibilidade.');
+        }
+
+        let minHandlingTime: number | null | undefined;
+        if (data.min_handling_time !== undefined) {
+            minHandlingTime = optionalInt(data.min_handling_time, 'Prazo mínimo de fabricação', 0, 365);
+            payload.min_handling_time = minHandlingTime;
+        }
+        let maxHandlingTime: number | null | undefined;
+        if (data.max_handling_time !== undefined) {
+            maxHandlingTime = optionalInt(data.max_handling_time, 'Prazo máximo de fabricação', 0, 365);
+            payload.max_handling_time = maxHandlingTime;
+        }
+        if (minHandlingTime != null && maxHandlingTime != null && minHandlingTime > maxHandlingTime) {
+            throw new Error('Prazo mínimo de fabricação não pode ser maior que o prazo máximo.');
+        }
+
+        if (data.shipping_label !== undefined) {
+            payload.shipping_label = optionalText(data.shipping_label, 'Etiqueta de frete', 120);
+        }
+        if (data.color !== undefined) {
+            payload.color = optionalText(data.color, 'Cor', 100);
+        }
+        if (data.size !== undefined) {
+            payload.size = optionalText(data.size, 'Tamanho', 100);
+        }
+        if (data.gender !== undefined) {
+            payload.gender = optionalEnum(data.gender, 'Gênero', MERCHANT_GENDERS);
+        }
+        if (data.age_group !== undefined) {
+            payload.age_group = optionalEnum(data.age_group, 'Faixa etária', MERCHANT_AGE_GROUPS);
+        }
+        if (data.material !== undefined) {
+            payload.material = optionalText(data.material, 'Material', 200);
+        }
+        if (data.pattern !== undefined) {
+            payload.pattern = optionalText(data.pattern, 'Estampa / Padrão', 120);
+        }
+        if (data.item_group_id !== undefined) {
+            payload.item_group_id = optionalText(data.item_group_id, 'ID do grupo de variantes', 100);
+        }
+        if (data.weight !== undefined) {
+            payload.weight = optionalPositiveNumber(data.weight, 'Peso (kg)', 10_000);
+        }
+        if (data.custom_label_0 !== undefined) {
+            payload.custom_label_0 = optionalText(data.custom_label_0, 'Custom label 0', 100);
+        }
+        if (data.custom_label_1 !== undefined) {
+            payload.custom_label_1 = optionalText(data.custom_label_1, 'Custom label 1', 100);
+        }
+        if (data.custom_label_2 !== undefined) {
+            payload.custom_label_2 = optionalText(data.custom_label_2, 'Custom label 2', 100);
+        }
+        if (data.custom_label_3 !== undefined) {
+            payload.custom_label_3 = optionalText(data.custom_label_3, 'Custom label 3', 100);
+        }
+        if (data.custom_label_4 !== undefined) {
+            payload.custom_label_4 = optionalText(data.custom_label_4, 'Custom label 4', 100);
+        }
+
         let oldCanonicalSlug: string | undefined;
         let oldRawSlug: string | undefined;
         const targetId = id ? positiveId(id) : undefined;
@@ -265,10 +495,13 @@ export async function saveProduct(input: unknown, id?: number) {
             ? client.from('produtos').update(payload).eq('id', targetId)
             : client.from('produtos').insert(payload);
         let { error } = await query;
-        if (error && isColumnMissingError(error)) {
+        if (error && isAnyMissingColumnError(error)) {
             const strippedPayload = { ...payload };
-            delete (strippedPayload as any).inicio_promocao;
-            delete (strippedPayload as any).fim_promocao;
+            delete strippedPayload.inicio_promocao;
+            delete strippedPayload.fim_promocao;
+            for (const col of MERCHANT_COLUMNS) {
+                delete strippedPayload[col];
+            }
             const fallbackQuery = targetId
                 ? client.from('produtos').update(strippedPayload).eq('id', targetId)
                 : client.from('produtos').insert(strippedPayload);
@@ -276,7 +509,7 @@ export async function saveProduct(input: unknown, id?: number) {
             error = fallbackRes.error;
         }
         if (error) throw error;
-        const canonicalSlug = getCanonicalProductSlug({ id: targetId ?? 0, nome: payload.nome, slug: payload.slug });
+        const canonicalSlug = getCanonicalProductSlug({ id: targetId ?? 0, nome, slug });
         revalidateProducts(canonicalSlug, targetId);
         if (oldCanonicalSlug && oldCanonicalSlug !== canonicalSlug) {
             revalidatePath(`/produto/${oldCanonicalSlug}`, 'page');
@@ -288,6 +521,42 @@ export async function saveProduct(input: unknown, id?: number) {
             revalidatePath(`/produto/${oldRawSlug}`, 'layout');
             revalidatePath(`/produto/${oldRawSlug}/opengraph-image`);
         }
+    });
+}
+
+export async function getMerchantDiagnosticsData() {
+    return runAdmin(async (client) => {
+        const PAGE_SIZE = 1000;
+        const MAX_PAGES = 20;
+
+        const fetchAllProducts = async (): Promise<MerchantProductInput[]> => {
+            const produtos: MerchantProductInput[] = [];
+            for (let page = 0; page < MAX_PAGES; page++) {
+                const from = page * PAGE_SIZE;
+                const to = from + PAGE_SIZE - 1;
+                const { data, error } = await client
+                    .from('produtos')
+                    .select('*, categorias ( nome )')
+                    .order('id', { ascending: true })
+                    .range(from, to);
+
+                if (error) throw error;
+                if (!data || data.length === 0) break;
+                produtos.push(...(data as MerchantProductInput[]));
+                if (data.length < PAGE_SIZE) break;
+            }
+            return produtos;
+        };
+
+        const [produtos, activeCampaign] = await Promise.all([
+            fetchAllProducts(),
+            getActiveCampaign(),
+        ]);
+
+        return validateMerchantCatalog(produtos, {
+            siteUrl: siteConfig.appUrl,
+            activeCampaign,
+        });
     });
 }
 
@@ -406,7 +675,7 @@ export async function saveCampaign(input: unknown, id?: number) {
             throw new Error('Lista de produtos aplicáveis inválida.');
         }
 
-        let produtosDescontos: Array<{ produto_id: number; tipo: 'percentual' | 'fixo' | 'preco_fixo'; valor: number }> = [];
+        const produtosDescontos: Array<{ produto_id: number; tipo: 'percentual' | 'fixo' | 'preco_fixo'; valor: number }> = [];
         if (Array.isArray(data.produtos_descontos)) {
             for (const item of data.produtos_descontos) {
                 if (!item || typeof item !== 'object') continue;

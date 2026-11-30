@@ -1,6 +1,7 @@
 import { ImageResponse } from 'next/og';
 import { fetchProductBySlugOrId, resolveAbsoluteUrl } from '@/lib/product-service';
 import { isProntaEntrega } from '@/utils/productAvailability';
+import { isProductPromoActive } from '@/lib/checkout-pricing';
 
 export const alt = 'Gringa Style - Equipamentos de Solda Personalizados';
 export const size = {
@@ -82,8 +83,8 @@ export default async function Image({ params }: Props) {
       ? resolveAbsoluteUrl('/imagens/logo_gringa_style.png')
       : resolvedImageUrl;
 
-    const hasPromo = product.preco_promocional != null && product.preco_promocional > 0 && product.preco_promocional < product.preco;
-    const precoFinal = Number(hasPromo ? product.preco_promocional : product.preco);
+    const hasPromo = isProductPromoActive(product);
+    const precoFinal = Number(hasPromo && product.preco_promocional ? product.preco_promocional : product.preco);
     const precoFormatado = Number.isFinite(precoFinal) && precoFinal > 0
       ? precoFinal.toFixed(2).replace('.', ',')
       : '';

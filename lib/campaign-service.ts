@@ -81,6 +81,8 @@ export async function getActiveCampaign(now = Date.now()): Promise<ActiveCampaig
         valor_desconto: camp.valor_desconto,
         produtos_aplicaveis: camp.produtos_aplicaveis,
         aplicar_em_todos: camp.aplicar_em_todos,
+        produtos_descontos:
+            (camp.produtos_descontos as ActiveCampaignForPricing['produtos_descontos']) ?? null,
     };
 }
 

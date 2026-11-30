@@ -13,6 +13,7 @@ export interface Database {
                 Row: {
                     id: number
                     created_at: string
+                    updated_at: string | null
                     nome: string
                     slug: string
                     descricao: string
@@ -29,10 +30,41 @@ export interface Database {
                     produtos_relacionados_ids: number[] | null
                     inicio_promocao: string | null
                     fim_promocao: string | null
+                    brand: string | null
+                    gtin: string | null
+                    mpn: string | null
+                    identifier_exists: boolean | null
+                    condition: string | null
+                    manufacturer: string | null
+                    google_product_category: string | null
+                    product_type: string | null
+                    merchant_title: string | null
+                    merchant_description: string | null
+                    merchant_enabled: boolean
+                    merchant_image_url: string | null
+                    availability: string | null
+                    availability_date: string | null
+                    min_handling_time: number | null
+                    max_handling_time: number | null
+                    shipping_label: string | null
+                    color: string | null
+                    size: string | null
+                    gender: string | null
+                    age_group: string | null
+                    material: string | null
+                    pattern: string | null
+                    item_group_id: string | null
+                    weight: number | null
+                    custom_label_0: string | null
+                    custom_label_1: string | null
+                    custom_label_2: string | null
+                    custom_label_3: string | null
+                    custom_label_4: string | null
                 }
                 Insert: {
                     id?: number
                     created_at?: string
+                    updated_at?: string | null
                     nome: string
                     slug: string
                     descricao: string
@@ -49,10 +81,41 @@ export interface Database {
                     produtos_relacionados_ids?: number[] | null
                     inicio_promocao?: string | null
                     fim_promocao?: string | null
+                    brand?: string | null
+                    gtin?: string | null
+                    mpn?: string | null
+                    identifier_exists?: boolean | null
+                    condition?: string | null
+                    manufacturer?: string | null
+                    google_product_category?: string | null
+                    product_type?: string | null
+                    merchant_title?: string | null
+                    merchant_description?: string | null
+                    merchant_enabled?: boolean
+                    merchant_image_url?: string | null
+                    availability?: string | null
+                    availability_date?: string | null
+                    min_handling_time?: number | null
+                    max_handling_time?: number | null
+                    shipping_label?: string | null
+                    color?: string | null
+                    size?: string | null
+                    gender?: string | null
+                    age_group?: string | null
+                    material?: string | null
+                    pattern?: string | null
+                    item_group_id?: string | null
+                    weight?: number | null
+                    custom_label_0?: string | null
+                    custom_label_1?: string | null
+                    custom_label_2?: string | null
+                    custom_label_3?: string | null
+                    custom_label_4?: string | null
                 }
                 Update: {
                     id?: number
                     created_at?: string
+                    updated_at?: string | null
                     nome?: string
                     slug?: string
                     descricao?: string
@@ -69,6 +132,36 @@ export interface Database {
                     produtos_relacionados_ids?: number[] | null
                     inicio_promocao?: string | null
                     fim_promocao?: string | null
+                    brand?: string | null
+                    gtin?: string | null
+                    mpn?: string | null
+                    identifier_exists?: boolean | null
+                    condition?: string | null
+                    manufacturer?: string | null
+                    google_product_category?: string | null
+                    product_type?: string | null
+                    merchant_title?: string | null
+                    merchant_description?: string | null
+                    merchant_enabled?: boolean
+                    merchant_image_url?: string | null
+                    availability?: string | null
+                    availability_date?: string | null
+                    min_handling_time?: number | null
+                    max_handling_time?: number | null
+                    shipping_label?: string | null
+                    color?: string | null
+                    size?: string | null
+                    gender?: string | null
+                    age_group?: string | null
+                    material?: string | null
+                    pattern?: string | null
+                    item_group_id?: string | null
+                    weight?: number | null
+                    custom_label_0?: string | null
+                    custom_label_1?: string | null
+                    custom_label_2?: string | null
+                    custom_label_3?: string | null
+                    custom_label_4?: string | null
                 }
             }
             campanhas: {

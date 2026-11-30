@@ -1,17 +1,23 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import Image from 'next/image';
 // Caminhos relativos para compatibilidade com o ambiente atual
 import { supabase } from '../../lib/supabase';
 import { Product, Category, ProductVariant } from '../../types';
-import { Trash2, Edit, Plus, AlertCircle, Loader2, Package, Tag, Settings2, RefreshCw, Calendar } from 'lucide-react';
+import { Trash2, Edit, Plus, AlertCircle, Loader2, Package, Tag, Settings2, RefreshCw, Calendar, Eye, Store } from 'lucide-react';
 import { compressImage } from '../../utils/imageCompression';
 import { getProxiedImageUrl } from '../../utils/imageUrl';
 import { deleteProduct, saveProduct, setProductStock, setProductProntaEntrega } from '@/app/actions/admin-data';
 import { revalidateProductCache } from '@/app/actions/produtos';
 import { slugify, getCanonicalProductSlug } from '@/utils/slugify';
 import { isProntaEntrega, stripAvailabilityTags, applyProntaEntregaToTags } from '@/utils/productAvailability';
+import { validateMerchantProduct, type MerchantProductInput } from '@/lib/merchant';
+import ProductMerchantTab, {
+    merchantFormStateToPayload,
+    productToMerchantFormState,
+    type MerchantFormState,
+} from './ProductMerchantTab';
 
 function toDatetimeLocal(isoStr?: string | null): string {
     if (!isoStr) return '';
@@ -37,11 +43,22 @@ function fromDatetimeLocal(localStr?: string): string | null {
     return d.toISOString();
 }
 
-export default function ProductManager() {
+export interface ProductManagerProps {
+    initialEditProductId?: number | null;
+    initialModalTab?: 'geral' | 'merchant' | 'previa';
+    onConsumeInitialEdit?: () => void;
+}
+
+export default function ProductManager({
+    initialEditProductId = null,
+    initialModalTab = 'geral',
+    onConsumeInitialEdit,
+}: ProductManagerProps) {
     const [products, setProducts] = useState<Product[]>([]);
     const [categories, setCategories] = useState<Category[]>([]);
     const [showModal, setShowModal] = useState(false);
     const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+    const [modalTab, setModalTab] = useState<'geral' | 'merchant' | 'previa'>('geral');
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [syncingCache, setSyncingCache] = useState(false);
@@ -59,6 +76,9 @@ export default function ProductManager() {
     const [prontaEntrega, setProntaEntrega] = useState(false);
     const [variantTipo, setVariantTipo] = useState('');
     const [variantOpcoes, setVariantOpcoes] = useState('');
+    const [merchantState, setMerchantState] = useState<MerchantFormState>(() =>
+        productToMerchantFormState()
+    );
 
     // Promoção Agendada
     const [inicioPromocao, setInicioPromocao] = useState('');
@@ -103,8 +123,12 @@ export default function ProductManager() {
         }
     };
 
-    const openModal = (product: Product | null = null) => {
+    const openModal = (
+        product: Product | null = null,
+        tab: 'geral' | 'merchant' | 'previa' = 'geral'
+    ) => {
         setEditingProduct(product);
+        setModalTab(tab);
         if (product) {
             setNome(product.nome || '');
             setDescricao(product.descricao || '');
@@ -129,6 +153,7 @@ export default function ProductManager() {
             setInicioPromocao(iniLocal);
             setFimPromocao(fimLocal);
             setTemAgendamentoPromo(Boolean(product.inicio_promocao || product.fim_promocao));
+            setMerchantState(productToMerchantFormState(product));
         } else {
             resetFormFields();
         }
@@ -161,7 +186,89 @@ export default function ProductManager() {
         setInicioPromocao('');
         setFimPromocao('');
         setTemAgendamentoPromo(false);
+        setMerchantState(productToMerchantFormState());
     };
+
+    useEffect(() => {
+        if (loading || initialEditProductId == null) return;
+        const found = products.find((p) => p.id === initialEditProductId);
+        if (found) {
+            openModal(found, initialModalTab || 'merchant');
+        }
+        onConsumeInitialEdit?.();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [loading, initialEditProductId, products]);
+
+    const selectedCategory = useMemo(
+        () => categories.find((c) => String(c.id) === categoriaId),
+        [categories, categoriaId]
+    );
+
+    const draftMerchantProduct: MerchantProductInput = useMemo(() => {
+        const merchantPayload = merchantFormStateToPayload(merchantState);
+        const parsedPreco = parseFloat(preco.replace(',', '.'));
+        const parsedPromo = precoPromocional.trim() ? parseFloat(precoPromocional.replace(',', '.')) : null;
+        const parsedPix = precoPix.trim() ? parseFloat(precoPix.replace(',', '.')) : null;
+        const trimmedTipo = variantTipo.trim();
+        const trimmedOpcoes = variantOpcoes.split(',').map((s) => s.trim()).filter(Boolean);
+        const variants =
+            trimmedTipo && trimmedOpcoes.length > 0
+                ? { tipo: trimmedTipo, opcoes: trimmedOpcoes }
+                : null;
+        const generatedSlug =
+            editingProduct && editingProduct.nome === nome && editingProduct.slug
+                ? getCanonicalProductSlug({ id: editingProduct.id, nome, slug: editingProduct.slug })
+                : slugify(nome || 'produto');
+
+        return {
+            id: editingProduct?.id ?? 'novo',
+            nome: nome || editingProduct?.nome || '',
+            slug: generatedSlug,
+            descricao,
+            preco: Number.isFinite(parsedPreco) ? parsedPreco : 0,
+            preco_promocional: parsedPromo !== null && Number.isFinite(parsedPromo) ? parsedPromo : null,
+            preco_pix: parsedPix !== null && Number.isFinite(parsedPix) ? parsedPix : null,
+            categoria_id: categoriaId ? parseInt(categoriaId, 10) : null,
+            categoriaNome: selectedCategory?.nome ?? null,
+            tags: applyProntaEntregaToTags(
+                tags.split(',').map((s) => s.trim()).filter(Boolean),
+                prontaEntrega
+            ),
+            em_estoque,
+            media_urls: existingMedia,
+            imagens: existingMedia,
+            variants,
+            inicio_promocao: temAgendamentoPromo ? fromDatetimeLocal(inicioPromocao) : null,
+            fim_promocao: temAgendamentoPromo ? fromDatetimeLocal(fimPromocao) : null,
+            ...merchantPayload,
+        };
+    }, [
+        merchantState,
+        preco,
+        precoPromocional,
+        precoPix,
+        variantTipo,
+        variantOpcoes,
+        editingProduct,
+        nome,
+        descricao,
+        categoriaId,
+        selectedCategory?.nome,
+        tags,
+        prontaEntrega,
+        em_estoque,
+        existingMedia,
+        temAgendamentoPromo,
+        inicioPromocao,
+        fimPromocao,
+    ]);
+
+    const merchantLiveDiagnostic = useMemo(
+        () => validateMerchantProduct(draftMerchantProduct),
+        [draftMerchantProduct]
+    );
+    const merchantIssueCount =
+        merchantLiveDiagnostic.errors.length + merchantLiveDiagnostic.warnings.length;
 
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         if (e.target.files && e.target.files.length > 0) {
@@ -191,6 +298,32 @@ export default function ProductManager() {
 
     const handleSave = async (e: React.FormEvent) => {
         e.preventDefault();
+
+        if (!nome.trim()) {
+            setModalTab('geral');
+            alert('Por favor, informe o Nome do Item na aba Geral.');
+            return;
+        }
+
+        const parsedPrecoPrecheck = parseFloat(preco.replace(',', '.'));
+        if (isNaN(parsedPrecoPrecheck) || parsedPrecoPrecheck <= 0) {
+            setModalTab('geral');
+            alert('Por favor, informe um Preço Base válido maior que zero na aba Geral.');
+            return;
+        }
+
+        if (!categoriaId) {
+            setModalTab('geral');
+            alert('Por favor, selecione uma Categoria na aba Geral.');
+            return;
+        }
+
+        if (!descricao.trim()) {
+            setModalTab('geral');
+            alert('Por favor, informe a Descrição Curta na aba Geral.');
+            return;
+        }
+
         setLoading(true);
 
         const finalMediaUrls = [...existingMedia];
@@ -276,6 +409,8 @@ export default function ProductManager() {
             return;
         }
 
+        const merchantPayload = merchantFormStateToPayload(merchantState);
+
         const productData = {
             nome,
             slug: generatedSlug,
@@ -289,7 +424,8 @@ export default function ProductManager() {
             media_urls: finalMediaUrls,
             variants,
             inicio_promocao: isoInicio,
-            fim_promocao: isoFim
+            fim_promocao: isoFim,
+            ...merchantPayload,
         };
 
         try {
@@ -497,6 +633,19 @@ export default function ProductManager() {
                                         ) : (
                                             <span style={{ color: '#FFA500', fontWeight: 600 }}>| 📦 Sob Encomenda</span>
                                         )}
+                                        <span
+                                            style={{
+                                                fontSize: '0.68rem',
+                                                fontWeight: 700,
+                                                padding: '2px 7px',
+                                                borderRadius: '999px',
+                                                background: prod.merchant_enabled !== false ? 'rgba(74, 222, 128, 0.12)' : 'rgba(156, 163, 175, 0.12)',
+                                                border: prod.merchant_enabled !== false ? '1px solid rgba(74, 222, 128, 0.35)' : '1px solid rgba(156, 163, 175, 0.3)',
+                                                color: prod.merchant_enabled !== false ? '#4ade80' : '#9ca3af',
+                                            }}
+                                        >
+                                            {prod.merchant_enabled !== false ? 'Merchant ON' : 'Merchant OFF'}
+                                        </span>
                                     </div>
                                 </div>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
@@ -541,20 +690,118 @@ export default function ProductManager() {
 
             {showModal && (
                 <div className="modal-admin-container visivel" style={{ zIndex: 1000 }}>
-                    <div className="modal-admin" style={{ maxHeight: '95vh', overflowY: 'auto', padding: '20px', background: '#111', borderRadius: '15px', width: '95%', maxWidth: '600px' }}>
+                    <div className="modal-admin" style={{ maxHeight: '95vh', overflowY: 'auto', padding: '20px', background: '#111', borderRadius: '15px', width: '95%', maxWidth: '920px' }}>
                         <button className="modal-fechar-btn" onClick={closeModal} style={{ fontSize: '2rem', cursor: 'pointer' }}>&times;</button>
-                        <h2 className="titulo-secao" style={{ fontSize: '1.3rem', marginBottom: '20px' }}>{editingProduct ? 'Editar' : 'Novo'} Produto</h2>
+                        <h2 className="titulo-secao" style={{ fontSize: '1.3rem', marginBottom: '14px' }}>{editingProduct ? 'Editar' : 'Novo'} Produto</h2>
 
-                        <form onSubmit={handleSave} style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
+                        <div
+                            style={{
+                                display: 'flex',
+                                gap: '8px',
+                                marginBottom: '18px',
+                                borderBottom: '1px solid #2b2b2b',
+                                paddingBottom: '12px',
+                                flexWrap: 'wrap',
+                            }}
+                        >
+                            <button
+                                type="button"
+                                onClick={() => setModalTab('geral')}
+                                style={{
+                                    padding: '8px 16px',
+                                    borderRadius: '8px',
+                                    border: modalTab === 'geral' ? '1px solid #FFA500' : '1px solid #333',
+                                    background: modalTab === 'geral' ? '#FFA500' : '#222',
+                                    color: modalTab === 'geral' ? '#111' : '#e5e7eb',
+                                    fontWeight: 700,
+                                    fontSize: '0.86rem',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                }}
+                            >
+                                <Package size={15} />
+                                <span>Geral</span>
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => setModalTab('merchant')}
+                                style={{
+                                    padding: '8px 16px',
+                                    borderRadius: '8px',
+                                    border: modalTab === 'merchant' ? '1px solid #FFA500' : '1px solid #333',
+                                    background: modalTab === 'merchant' ? '#FFA500' : '#222',
+                                    color: modalTab === 'merchant' ? '#111' : '#e5e7eb',
+                                    fontWeight: 700,
+                                    fontSize: '0.86rem',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '8px',
+                                }}
+                            >
+                                <Store size={15} />
+                                <span>Google Merchant</span>
+                                {merchantIssueCount > 0 && (
+                                    <span
+                                        style={{
+                                            fontSize: '0.72rem',
+                                            fontWeight: 800,
+                                            padding: '1px 7px',
+                                            borderRadius: '999px',
+                                            background: modalTab === 'merchant'
+                                                ? '#111'
+                                                : merchantLiveDiagnostic.errors.length > 0
+                                                  ? 'rgba(248, 113, 113, 0.2)'
+                                                  : 'rgba(251, 191, 36, 0.2)',
+                                            color: modalTab === 'merchant'
+                                                ? '#FFA500'
+                                                : merchantLiveDiagnostic.errors.length > 0
+                                                  ? '#f87171'
+                                                  : '#fbbf24',
+                                        }}
+                                    >
+                                        {merchantIssueCount}
+                                    </span>
+                                )}
+                            </button>
+
+                            <button
+                                type="button"
+                                onClick={() => setModalTab('previa')}
+                                style={{
+                                    padding: '8px 16px',
+                                    borderRadius: '8px',
+                                    border: modalTab === 'previa' ? '1px solid #FFA500' : '1px solid #333',
+                                    background: modalTab === 'previa' ? '#FFA500' : '#222',
+                                    color: modalTab === 'previa' ? '#111' : '#e5e7eb',
+                                    fontWeight: 700,
+                                    fontSize: '0.86rem',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                }}
+                            >
+                                <Eye size={15} />
+                                <span>Prévia</span>
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleSave} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
+                            {modalTab === 'geral' && (
+                                <>
                             <div className="form-campo">
                                 <label>Nome do Item</label>
-                                <input type="text" value={nome} onChange={e => setNome(e.target.value)} required />
+                                <input type="text" value={nome} onChange={e => setNome(e.target.value)} />
                             </div>
 
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '15px' }}>
                                 <div className="form-campo">
                                     <label>Preço Base / &quot;De&quot; (R$)</label>
-                                    <input type="number" step="0.01" value={preco} onChange={e => setPreco(e.target.value)} placeholder="Ex: 450.00" required />
+                                    <input type="number" step="0.01" value={preco} onChange={e => setPreco(e.target.value)} placeholder="Ex: 450.00" />
                                     <small style={{ color: '#888', fontSize: '0.75rem', marginTop: '3px', display: 'block' }}>Preço normal do item</small>
                                 </div>
                                 <div className="form-campo">
@@ -655,7 +902,7 @@ export default function ProductManager() {
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '15px' }}>
                                 <div className="form-campo">
                                     <label>Categoria</label>
-                                    <select value={categoriaId} onChange={e => setCategoriaId(e.target.value)} required>
+                                    <select value={categoriaId} onChange={e => setCategoriaId(e.target.value)}>
                                         <option value="">Selecionar...</option>
                                         {categories.map(cat => <option key={cat.id} value={cat.id}>{cat.nome}</option>)}
                                     </select>
@@ -689,7 +936,7 @@ export default function ProductManager() {
 
                             <div className="form-campo">
                                 <label>Descrição Curta</label>
-                                <textarea value={descricao} onChange={e => setDescricao(e.target.value)} required rows={3} />
+                                <textarea value={descricao} onChange={e => setDescricao(e.target.value)} rows={3} />
                             </div>
 
                             <div className="form-campo">
@@ -731,6 +978,19 @@ export default function ProductManager() {
                                     </label>
                                 </div>
                             </div>
+                                </>
+                            )}
+
+                            {(modalTab === 'merchant' || modalTab === 'previa') && (
+                                <ProductMerchantTab
+                                    mode={modalTab}
+                                    state={merchantState}
+                                    onChange={(patch) => setMerchantState((prev) => ({ ...prev, ...patch }))}
+                                    draftProduct={draftMerchantProduct}
+                                    mediaOptions={existingMedia}
+                                    categoryName={selectedCategory?.nome ?? null}
+                                />
+                            )}
 
                             <div style={{ display: 'flex', gap: '10px', marginTop: '10px' }}>
                                 <button type="button" onClick={closeModal} className="btn-admin" style={{ flex: 1, background: '#333', cursor: 'pointer' }}>Cancelar</button>

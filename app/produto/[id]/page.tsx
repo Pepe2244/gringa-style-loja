@@ -3,18 +3,13 @@ import { supabase } from '@/lib/supabase';
 import ProductPageContent from '@/components/ProductPageContent';
 import { BreadcrumbSchema, ProductSchema } from '@/components/SEO/StructuredData';
 import { notFound, permanentRedirect } from 'next/navigation';
-import { buildCanonicalUrl } from '@/lib/site-config';
-import { resolveAbsoluteUrl, fetchProductBySlugOrId, getCachedCategories, getCachedRelatedProducts } from '@/lib/product-service';
+import { buildCanonicalUrl, siteConfig } from '@/lib/site-config';
+import { fetchProductBySlugOrId, getCachedCategories, getCachedRelatedProducts } from '@/lib/product-service';
 import { getCanonicalProductSlug } from '@/utils/slugify';
 import { isProntaEntrega, stripAvailabilityTags } from '@/utils/productAvailability';
 import { isProductPromoActive } from '@/lib/checkout-pricing';
-
-function getProductMediaUrls(product: any): string[] {
-    const raw = (Array.isArray(product?.media_urls) && product.media_urls.length > 0)
-        ? product.media_urls
-        : (Array.isArray(product?.imagens) ? product.imagens : []);
-    return raw.filter((url: unknown): url is string => typeof url === 'string' && url.trim().length > 0);
-}
+import { getActiveCampaign } from '@/lib/campaign-service';
+import { resolveMerchantOffer } from '@/lib/merchant';
 
 function truncateAtWord(text: string, max = 155): string {
     if (text.length <= max) return text;
@@ -89,27 +84,43 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     const canonicalSlug = getCanonicalProductSlug(product);
     const productUrl = buildCanonicalUrl(`/produto/${canonicalSlug}`);
 
-    const mediaUrls = getProductMediaUrls(product);
-    const imageUrl = resolveAbsoluteUrl(mediaUrls.find((url) => !url.includes('.mp4') && !url.includes('.webm')));
-
-    const hasPromo = isProductPromoActive(product);
-    const precoFinal = (hasPromo && product.preco_promocional) ? product.preco_promocional : product.preco;
-    const precoFormatado = precoFinal ? precoFinal.toFixed(2).replace('.', ',') : '';
-    const emEstoque = Boolean(product.em_estoque);
-    const prontaEntrega = isProntaEntrega(product);
-    const estoqueTexto = !emEstoque
-        ? 'Temporariamente indisponível'
-        : prontaEntrega
-            ? 'Pronta entrega com envio rápido'
-            : 'Sob encomenda com envio para todo o Brasil';
-
-    const title = formatSEOTitle(product.nome, precoFormatado, emEstoque, prontaEntrega);
-
-    const categories = await getCachedCategories().catch(() => []);
+    const [categories, activeCampaign] = await Promise.all([
+        getCachedCategories().catch(() => []),
+        getActiveCampaign().catch(() => null),
+    ]);
     const dynamicCategory = product.categoria_id
         ? categories.find((c: any) => Number(c.id) === Number(product.categoria_id))
         : null;
     const categoryName = dynamicCategory?.nome || (product.categoria_id ? CATEGORY_NAMES[product.categoria_id] : null);
+
+    const resolved = resolveMerchantOffer(
+        {
+            ...product,
+            slug: canonicalSlug,
+            categoriaNome: categoryName,
+        },
+        {
+            siteUrl: siteConfig.appUrl,
+            activeCampaign,
+        }
+    );
+
+    const imageUrl = resolved.imageLink || `${siteConfig.appUrl}/imagens/logo_gringa_style.png`;
+    const precoFinal = resolved.effectivePrice;
+    const precoFormatado = precoFinal > 0 ? precoFinal.toFixed(2).replace('.', ',') : '';
+    const emEstoque = resolved.availability !== 'out_of_stock';
+    const prontaEntrega = isProntaEntrega(product);
+    const estoqueTexto = !emEstoque
+        ? 'Temporariamente indisponível'
+        : resolved.availability === 'preorder'
+            ? 'Pré-venda com envio programado'
+            : resolved.availability === 'backorder'
+                ? 'Sob encomenda com envio para todo o Brasil'
+                : prontaEntrega
+                    ? 'Pronta entrega com envio rápido'
+                    : 'Sob encomenda com envio para todo o Brasil';
+
+    const title = formatSEOTitle(product.nome, precoFormatado, emEstoque, prontaEntrega);
     const userTags = stripAvailabilityTags(Array.isArray(product.tags) ? product.tags : []);
     const nomeKeywordsBase = product.nome
         .split('---')[0]
@@ -168,12 +179,12 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
             images: [imageUrl],
         },
         other: {
-            'product:price:amount': precoFinal ? precoFinal.toFixed(2) : '',
+            'product:price:amount': precoFinal > 0 ? precoFinal.toFixed(2) : '',
             'product:price:currency': 'BRL',
-            'product:availability': product.em_estoque ? 'in stock' : 'out of stock',
-            'product:brand': product.marca || 'Gringa Style',
-            'product:condition': 'new',
-            'og:price:amount': precoFinal ? precoFinal.toFixed(2) : '',
+            'product:availability': resolved.availability === 'out_of_stock' ? 'out of stock' : 'in stock',
+            ...(resolved.brand ? { 'product:brand': resolved.brand } : {}),
+            'product:condition': resolved.condition,
+            'og:price:amount': precoFinal > 0 ? precoFinal.toFixed(2) : '',
             'og:price:currency': 'BRL',
             'pinterest-rich-pin': 'true',
         },
@@ -206,8 +217,8 @@ export default async function ProductPage({ params }: Props) {
 
     const productUrl = buildCanonicalUrl(`/produto/${canonicalSlug}`);
     
-    // Executa categorias e produtos relacionados em paralelo; falhas secundárias não impedem a abertura do produto
-    const [categories, initialRelatedProducts] = await Promise.all([
+    // Executa categorias, produtos relacionados e campanha ativa em paralelo; falhas secundárias não impedem a abertura do produto
+    const [categories, initialRelatedProducts, activeCampaign] = await Promise.all([
         getCachedCategories().catch((e) => {
             console.error('[ProductPage] categorias indisponíveis:', e);
             return [];
@@ -216,8 +227,12 @@ export default async function ProductPage({ params }: Props) {
             console.error('[ProductPage] produtos relacionados indisponíveis:', e);
             return [];
         }),
+        getActiveCampaign().catch((e) => {
+            console.error('[ProductPage] campanha ativa indisponível:', e);
+            return null;
+        }),
     ]);
-    const dynamicCategory = product.categoria_id ? categories.find((c: any) => c.id === product.categoria_id) : null;
+    const dynamicCategory = product.categoria_id ? categories.find((c: any) => Number(c.id) === Number(product.categoria_id)) : null;
     const categoryName = dynamicCategory?.nome || (product.categoria_id ? CATEGORY_NAMES[product.categoria_id] : null);
     const initialIsPromo = isProductPromoActive(product);
 
@@ -231,31 +246,21 @@ export default async function ProductPage({ params }: Props) {
                 ] : []),
                 { name: product.nome, url: productUrl }
             ]} />
-            <ProductSchema product={{
-                id: product.id,
-                nome: product.nome,
-                descricao: product.descricao,
-                preco: product.preco,
-                preco_promocional: product.preco_promocional,
-                inicio_promocao: product.inicio_promocao,
-                fim_promocao: product.fim_promocao,
-                slug: canonicalSlug,
-                em_estoque: product.em_estoque,
-                imagens: product.imagens,
-                media_urls: product.media_urls,
-                variants: product.variants,
-                tags: product.tags,
-                marca: product.marca || 'Gringa Style',
-                gtin13: product.gtin13 || product.codigo_barras,
-                created_at: product.created_at,
-                updated_at: product.updated_at,
-            }} />
+            <ProductSchema
+                product={{
+                    ...product,
+                    slug: canonicalSlug,
+                    categoriaNome: categoryName,
+                }}
+                activeCampaign={activeCampaign}
+            />
             <ProductPageContent
                 id={product.id}
                 initialProduct={product}
                 initialRelatedProducts={initialRelatedProducts}
                 initialIsPromo={initialIsPromo}
                 categoryName={categoryName}
+                activeCampaign={activeCampaign}
             />
         </>
     );

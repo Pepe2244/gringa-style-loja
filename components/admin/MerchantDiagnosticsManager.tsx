@@ -1,0 +1,623 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import Image from 'next/image';
+import {
+    AlertCircle,
+    AlertTriangle,
+    CheckCircle2,
+    ExternalLink,
+    Info,
+    Loader2,
+    Package,
+    RefreshCw,
+    Search,
+    SlidersHorizontal,
+    Wrench,
+    XCircle,
+} from 'lucide-react';
+import { getMerchantDiagnosticsData } from '@/app/actions/admin-data';
+import type {
+    MerchantCatalogDiagnostic,
+    MerchantProductDiagnostic,
+    MerchantProductStatus,
+} from '@/lib/merchant';
+import { getProxiedImageUrl } from '@/utils/imageUrl';
+
+type FilterStatus = 'all' | MerchantProductStatus;
+
+export interface MerchantDiagnosticsManagerProps {
+    onEditProduct?: (productId: number) => void;
+}
+
+const STATUS_BADGES: Record<
+    MerchantProductStatus,
+    { label: string; color: string; bg: string; border: string }
+> = {
+    valid: {
+        label: 'Validado',
+        color: '#4ade80',
+        bg: 'rgba(74, 222, 128, 0.12)',
+        border: 'rgba(74, 222, 128, 0.4)',
+    },
+    warning: {
+        label: 'Atenção',
+        color: '#fbbf24',
+        bg: 'rgba(251, 191, 36, 0.12)',
+        border: 'rgba(251, 191, 36, 0.4)',
+    },
+    error: {
+        label: 'Erro',
+        color: '#f87171',
+        bg: 'rgba(248, 113, 113, 0.12)',
+        border: 'rgba(248, 113, 113, 0.4)',
+    },
+    disabled: {
+        label: 'Desativado',
+        color: '#d1d5db',
+        bg: 'rgba(156, 163, 175, 0.12)',
+        border: 'rgba(156, 163, 175, 0.35)',
+    },
+};
+
+const AVAILABILITY_PT: Record<string, string> = {
+    in_stock: 'Em estoque',
+    out_of_stock: 'Sem estoque',
+    preorder: 'Pré-venda',
+    backorder: 'Sob encomenda',
+};
+
+export default function MerchantDiagnosticsManager({
+    onEditProduct,
+}: MerchantDiagnosticsManagerProps) {
+    const [diagnostic, setDiagnostic] = useState<MerchantCatalogDiagnostic | null>(null);
+    const [loading, setLoading] = useState(true);
+    const [refreshing, setRefreshing] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [filterStatus, setFilterStatus] = useState<FilterStatus>('all');
+    const [searchQuery, setSearchQuery] = useState('');
+
+    const loadDiagnostics = useCallback(async (isRefresh = false) => {
+        if (isRefresh) setRefreshing(true);
+        else setLoading(true);
+        setError(null);
+
+        try {
+            const result = await getMerchantDiagnosticsData();
+            if (!result.success) {
+                throw new Error(result.error || 'Falha ao carregar diagnóstico Merchant.');
+            }
+            setDiagnostic(result.data);
+        } catch (err: any) {
+            console.error('Erro ao buscar diagnóstico Merchant:', err);
+            setError(err?.message || 'Erro ao carregar diagnóstico Merchant.');
+        } finally {
+            setLoading(false);
+            setRefreshing(false);
+        }
+    }, []);
+
+    useEffect(() => {
+        loadDiagnostics(false);
+    }, [loadDiagnostics]);
+
+    const filteredItems = useMemo(() => {
+        if (!diagnostic) return [];
+        const q = searchQuery.trim().toLowerCase();
+        return diagnostic.items.filter((item) => {
+            if (filterStatus !== 'all' && item.status !== filterStatus) {
+                return false;
+            }
+            if (!q) return true;
+            const haystacks = [
+                item.id,
+                item.title,
+                item.resolved.brand ?? '',
+                item.resolved.mpn ?? '',
+                item.resolved.gtin ?? '',
+                item.resolved.rawGtin ?? '',
+            ];
+            return haystacks.some((val) => val.toLowerCase().includes(q));
+        });
+    }, [diagnostic, filterStatus, searchQuery]);
+
+    const kpis = useMemo(() => {
+        if (!diagnostic) return [];
+        return [
+            {
+                label: 'Produtos cadastrados',
+                value: diagnostic.totalProducts,
+                accent: '#f3f4f6',
+                border: '#333',
+            },
+            {
+                label: 'Produtos validados',
+                value: diagnostic.validCount,
+                accent: '#4ade80',
+                border: 'rgba(74, 222, 128, 0.35)',
+            },
+            {
+                label: 'Com advertências',
+                value: diagnostic.warningCount,
+                accent: '#fbbf24',
+                border: 'rgba(251, 191, 36, 0.35)',
+            },
+            {
+                label: 'Com erros',
+                value: diagnostic.errorCount,
+                accent: '#f87171',
+                border: 'rgba(248, 113, 113, 0.35)',
+            },
+            {
+                label: 'Publicados no feed',
+                value: diagnostic.eligibleCount,
+                accent: '#FFA500',
+                border: 'rgba(255, 165, 0, 0.4)',
+            },
+        ];
+    }, [diagnostic]);
+
+    const filterPills: { key: FilterStatus; label: string; count: number }[] = diagnostic
+        ? [
+              { key: 'all', label: 'Todos', count: diagnostic.totalProducts },
+              { key: 'error', label: 'Erros', count: diagnostic.errorCount },
+              { key: 'warning', label: 'Advertências', count: diagnostic.warningCount },
+              { key: 'valid', label: 'Validados', count: diagnostic.validCount },
+              { key: 'disabled', label: 'Desativados', count: diagnostic.disabledCount },
+          ]
+        : [];
+
+    const renderItemCard = (item: MerchantProductDiagnostic) => {
+        const badge = STATUS_BADGES[item.status];
+        const thumbUrl = item.resolved.imageLink ? getProxiedImageUrl(item.resolved.imageLink) : '';
+        const availabilityLabel = AVAILABILITY_PT[item.resolved.availability] || item.resolved.availability;
+
+        return (
+            <div
+                key={item.id}
+                style={{
+                    background: '#181818',
+                    border: '1px solid #2b2b2b',
+                    borderRadius: '12px',
+                    padding: '16px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '12px',
+                }}
+            >
+                <div
+                    style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'flex-start',
+                        gap: '14px',
+                        flexWrap: 'wrap',
+                    }}
+                >
+                    <div style={{ display: 'flex', gap: '14px', alignItems: 'flex-start', flex: 1, minWidth: '250px' }}>
+                        <div
+                            style={{
+                                width: '64px',
+                                height: '64px',
+                                borderRadius: '8px',
+                                overflow: 'hidden',
+                                background: '#111',
+                                border: '1px solid #2b2b2b',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                flexShrink: 0,
+                            }}
+                        >
+                            {thumbUrl ? (
+                                <Image
+                                    src={thumbUrl}
+                                    alt={item.title}
+                                    width={64}
+                                    height={64}
+                                    unoptimized
+                                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                />
+                            ) : (
+                                <Package size={24} color="#666" />
+                            )}
+                        </div>
+
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '4px' }}>
+                                <span
+                                    style={{
+                                        fontSize: '0.75rem',
+                                        fontWeight: 700,
+                                        color: '#FFA500',
+                                        background: 'rgba(255, 165, 0, 0.1)',
+                                        border: '1px solid rgba(255, 165, 0, 0.3)',
+                                        padding: '2px 7px',
+                                        borderRadius: '5px',
+                                    }}
+                                >
+                                    #{item.id}
+                                </span>
+                                <span
+                                    style={{
+                                        fontSize: '0.75rem',
+                                        fontWeight: 700,
+                                        color: badge.color,
+                                        background: badge.bg,
+                                        border: `1px solid ${badge.border}`,
+                                        padding: '2px 8px',
+                                        borderRadius: '999px',
+                                    }}
+                                >
+                                    {badge.label}
+                                </span>
+                                {item.eligibleForFeed && (
+                                    <span
+                                        style={{
+                                            fontSize: '0.72rem',
+                                            color: '#9ca3af',
+                                            background: '#222',
+                                            border: '1px solid #333',
+                                            padding: '2px 7px',
+                                            borderRadius: '5px',
+                                        }}
+                                    >
+                                        No feed XML
+                                    </span>
+                                )}
+                            </div>
+
+                            <h3
+                                style={{
+                                    margin: '0 0 6px',
+                                    color: '#f3f4f6',
+                                    fontSize: '1rem',
+                                    fontWeight: 700,
+                                    lineHeight: 1.3,
+                                }}
+                            >
+                                {item.title || 'Sem título'}
+                            </h3>
+
+                            <div
+                                style={{
+                                    display: 'flex',
+                                    flexWrap: 'wrap',
+                                    gap: '12px',
+                                    fontSize: '0.8rem',
+                                    color: '#9ca3af',
+                                }}
+                            >
+                                <span>
+                                    <strong style={{ color: '#ccc' }}>Marca:</strong>{' '}
+                                    {item.resolved.brand || '—'}
+                                </span>
+                                <span>
+                                    <strong style={{ color: '#ccc' }}>MPN:</strong>{' '}
+                                    {item.resolved.mpn || '—'}
+                                </span>
+                                <span>
+                                    <strong style={{ color: '#ccc' }}>GTIN:</strong>{' '}
+                                    {item.resolved.gtin || item.resolved.rawGtin || '—'}
+                                </span>
+                                <span>
+                                    <strong style={{ color: '#ccc' }}>Preço:</strong>{' '}
+                                    {item.resolved.salePrice !== null ? (
+                                        <>
+                                            <del style={{ color: '#666' }}>
+                                                R$ {item.resolved.regularPrice.toFixed(2)}
+                                            </del>{' '}
+                                            <span style={{ color: '#4ade80', fontWeight: 700 }}>
+                                                R$ {item.resolved.salePrice.toFixed(2)}
+                                            </span>
+                                        </>
+                                    ) : (
+                                        <span style={{ color: '#eee' }}>
+                                            R$ {item.resolved.regularPrice.toFixed(2)}
+                                        </span>
+                                    )}
+                                </span>
+                                <span>
+                                    <strong style={{ color: '#ccc' }}>Disponibilidade:</strong>{' '}
+                                    {availabilityLabel}
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <button
+                        type="button"
+                        onClick={() => onEditProduct?.(item.numericId)}
+                        className="btn"
+                        style={{
+                            padding: '8px 14px',
+                            fontSize: '0.82rem',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            flexShrink: 0,
+                        }}
+                    >
+                        <Wrench size={14} />
+                        <span>Corrigir no Merchant</span>
+                    </button>
+                </div>
+
+                {item.issues.length > 0 && (
+                    <div
+                        style={{
+                            borderTop: '1px solid #262626',
+                            paddingTop: '10px',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '6px',
+                        }}
+                    >
+                        {item.issues.map((issue, idx) => {
+                            const isError = issue.severity === 'error';
+                            const isWarning = issue.severity === 'warning';
+                            const color = isError ? '#f87171' : isWarning ? '#fbbf24' : '#9ca3af';
+                            const Icon = isError ? XCircle : isWarning ? AlertTriangle : Info;
+                            return (
+                                <div
+                                    key={`${item.id}-${issue.code}-${idx}`}
+                                    style={{
+                                        display: 'flex',
+                                        alignItems: 'flex-start',
+                                        gap: '8px',
+                                        fontSize: '0.82rem',
+                                        color,
+                                        background: '#141414',
+                                        padding: '7px 10px',
+                                        borderRadius: '6px',
+                                        border: '1px solid #242424',
+                                    }}
+                                >
+                                    <Icon size={15} style={{ flexShrink: 0, marginTop: '2px' }} />
+                                    <span>
+                                        {issue.field ? (
+                                            <strong style={{ marginRight: '4px' }}>[{issue.field}]</strong>
+                                        ) : null}
+                                        {issue.message}
+                                    </span>
+                                </div>
+                            );
+                        })}
+                    </div>
+                )}
+
+                {item.issues.length === 0 && (
+                    <div
+                        style={{
+                            borderTop: '1px solid #262626',
+                            paddingTop: '10px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            fontSize: '0.82rem',
+                            color: '#4ade80',
+                        }}
+                    >
+                        <CheckCircle2 size={15} />
+                        <span>Nenhuma inconsistência detectada para este produto.</span>
+                    </div>
+                )}
+            </div>
+        );
+    };
+
+    return (
+        <div className="admin-container" style={{ background: '#1A1A1A', border: '1px solid #2b2b2b', maxWidth: '1100px' }}>
+            <div className="admin-header" style={{ marginBottom: '20px' }}>
+                <div>
+                    <h2 style={{ color: '#FFA500', margin: 0, fontSize: '1.45rem', fontWeight: 700 }}>
+                        Merchant Center — Diagnóstico interno
+                    </h2>
+                    {diagnostic && (
+                        <p style={{ color: '#888', fontSize: '0.8rem', margin: '4px 0 0' }}>
+                            Última verificação: {new Date(diagnostic.generatedAt).toLocaleString('pt-BR')}
+                        </p>
+                    )}
+                </div>
+
+                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <button
+                        type="button"
+                        onClick={() => loadDiagnostics(true)}
+                        disabled={refreshing || loading}
+                        className="btn btn-secundario"
+                        style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            padding: '9px 16px',
+                            fontSize: '0.85rem',
+                            background: '#222',
+                            border: '1px solid #3a3a3a',
+                            color: '#FFA500',
+                        }}
+                    >
+                        <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} />
+                        <span>{refreshing ? 'Atualizando...' : 'Atualizar diagnóstico'}</span>
+                    </button>
+
+                    <a
+                        href="/api/google-feed"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="btn"
+                        style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            padding: '9px 16px',
+                            fontSize: '0.85rem',
+                            textDecoration: 'none',
+                        }}
+                    >
+                        <ExternalLink size={15} />
+                        <span>Abrir Feed XML</span>
+                    </a>
+                </div>
+            </div>
+
+            {loading && !diagnostic ? (
+                <div style={{ textAlign: 'center', padding: '70px 20px', color: '#ccc' }}>
+                    <Loader2 size={36} className="animate-spin" style={{ margin: '0 auto 12px', color: '#FFA500' }} />
+                    <p style={{ margin: 0 }}>Analisando catálogo para o Google Merchant Center...</p>
+                </div>
+            ) : error ? (
+                <div
+                    style={{
+                        background: 'rgba(248, 113, 113, 0.1)',
+                        border: '1px solid rgba(248, 113, 113, 0.4)',
+                        padding: '20px',
+                        borderRadius: '10px',
+                        color: '#f87171',
+                        textAlign: 'center',
+                    }}
+                >
+                    <AlertCircle size={28} style={{ margin: '0 auto 8px' }} />
+                    <p style={{ margin: '0 0 12px' }}>{error}</p>
+                    <button type="button" onClick={() => loadDiagnostics(false)} className="btn">
+                        Tentar novamente
+                    </button>
+                </div>
+            ) : diagnostic ? (
+                <>
+                    {/* 5 KPI Cards */}
+                    <div
+                        style={{
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+                            gap: '12px',
+                            marginBottom: '20px',
+                        }}
+                    >
+                        {kpis.map((kpi) => (
+                            <div
+                                key={kpi.label}
+                                style={{
+                                    background: '#181818',
+                                    border: `1px solid ${kpi.border}`,
+                                    borderRadius: '10px',
+                                    padding: '14px 16px',
+                                }}
+                            >
+                                <div style={{ fontSize: '0.78rem', color: '#9ca3af', marginBottom: '6px' }}>
+                                    {kpi.label}
+                                </div>
+                                <div style={{ fontSize: '1.65rem', fontWeight: 800, color: kpi.accent }}>
+                                    {kpi.value}
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+
+                    {/* Filtros e Busca */}
+                    <div
+                        style={{
+                            background: '#181818',
+                            border: '1px solid #2b2b2b',
+                            borderRadius: '10px',
+                            padding: '14px',
+                            marginBottom: '18px',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '12px',
+                            flexWrap: 'wrap',
+                        }}
+                    >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <SlidersHorizontal size={15} color="#888" />
+                            {filterPills.map((pill) => {
+                                const active = filterStatus === pill.key;
+                                return (
+                                    <button
+                                        key={pill.key}
+                                        type="button"
+                                        onClick={() => setFilterStatus(pill.key)}
+                                        style={{
+                                            padding: '6px 12px',
+                                            borderRadius: '999px',
+                                            fontSize: '0.8rem',
+                                            fontWeight: 600,
+                                            cursor: 'pointer',
+                                            background: active ? '#FFA500' : '#222',
+                                            color: active ? '#111' : '#d1d5db',
+                                            border: active ? '1px solid #FFA500' : '1px solid #333',
+                                        }}
+                                    >
+                                        {pill.label} ({pill.count})
+                                    </button>
+                                );
+                            })}
+                        </div>
+
+                        <div style={{ position: 'relative', minWidth: '250px', flex: '1 1 260px', maxWidth: '380px' }}>
+                            <Search
+                                size={15}
+                                color="#888"
+                                style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }}
+                            />
+                            <input
+                                type="text"
+                                value={searchQuery}
+                                onChange={(e) => setSearchQuery(e.target.value)}
+                                placeholder="Buscar por #ID, nome, marca, MPN ou GTIN..."
+                                style={{
+                                    width: '100%',
+                                    padding: '9px 12px 9px 36px',
+                                    borderRadius: '8px',
+                                    border: '1px solid #333',
+                                    background: '#111',
+                                    color: '#f3f4f6',
+                                    fontSize: '0.85rem',
+                                }}
+                            />
+                        </div>
+                    </div>
+
+                    {/* Lista de diagnósticos */}
+                    {filteredItems.length === 0 ? (
+                        <div
+                            style={{
+                                textAlign: 'center',
+                                padding: '50px 20px',
+                                color: '#888',
+                                background: '#181818',
+                                border: '1px dashed #2b2b2b',
+                                borderRadius: '10px',
+                            }}
+                        >
+                            Nenhum produto encontrado para os filtros aplicados.
+                        </div>
+                    ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                            {filteredItems.map(renderItemCard)}
+                        </div>
+                    )}
+
+                    {/* Disclaimer */}
+                    <p
+                        style={{
+                            marginTop: '20px',
+                            marginBottom: 0,
+                            fontSize: '0.78rem',
+                            color: '#888',
+                            textAlign: 'center',
+                            borderTop: '1px solid #2b2b2b',
+                            paddingTop: '14px',
+                        }}
+                    >
+                        <em>
+                            A validação interna antecipa inconsistências do catálogo e não substitui a aprovação
+                            oficial pelo Google Merchant Center.
+                        </em>
+                    </p>
+                </>
+            ) : null}
+        </div>
+    );
+}

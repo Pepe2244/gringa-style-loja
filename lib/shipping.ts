@@ -64,6 +64,77 @@ export interface ShippingQuoteInput {
     items?: unknown;
 }
 
+interface ShippingProductWeightRow {
+    id: number;
+    nome: string | null;
+    weight?: number | null;
+}
+
+function isColumnMissingError(error: unknown): boolean {
+    if (!error || typeof error !== 'object') return false;
+    const err = error as { code?: unknown; message?: unknown };
+    return Boolean(
+        err.code === '42703' ||
+            (typeof err.message === 'string' && err.message.toLowerCase().includes('does not exist'))
+    );
+}
+
+function resolveProductWeightKg(product?: { nome?: string | null; weight?: number | null } | null): number {
+    const explicitWeight = Number(product?.weight);
+    if (Number.isFinite(explicitWeight) && explicitWeight > 0) {
+        return explicitWeight;
+    }
+    return estimateItemWeightKg(product?.nome || '');
+}
+
+async function fetchProductsWeightByIds(ids: number[]): Promise<ShippingProductWeightRow[]> {
+    const primary = await supabase
+        .from('produtos')
+        .select('id, nome, weight')
+        .in('id', ids);
+
+    if (!primary.error) {
+        return (primary.data as ShippingProductWeightRow[] | null) || [];
+    }
+
+    if (isColumnMissingError(primary.error)) {
+        const fallback = await supabase
+            .from('produtos')
+            .select('id, nome')
+            .in('id', ids);
+
+        if (fallback.error) throw fallback.error;
+        return (fallback.data as ShippingProductWeightRow[] | null) || [];
+    }
+
+    throw primary.error;
+}
+
+async function fetchProductWeightById(id: number): Promise<ShippingProductWeightRow | null> {
+    const primary = await supabase
+        .from('produtos')
+        .select('id, nome, weight')
+        .eq('id', id)
+        .maybeSingle();
+
+    if (!primary.error) {
+        return (primary.data as ShippingProductWeightRow | null) ?? null;
+    }
+
+    if (isColumnMissingError(primary.error)) {
+        const fallback = await supabase
+            .from('produtos')
+            .select('id, nome')
+            .eq('id', id)
+            .maybeSingle();
+
+        if (fallback.error) throw fallback.error;
+        return (fallback.data as ShippingProductWeightRow | null) ?? null;
+    }
+
+    throw primary.error;
+}
+
 async function computePackage(input: ShippingQuoteInput) {
     let isMask = false;
     let totalCalculatedWeight = 0;
@@ -79,55 +150,47 @@ async function computePackage(input: ShippingQuoteInput) {
 
         if (validItems.length > 0) {
             const ids = validItems.map(i => i.produto_id);
-            const { data: products, error } = await supabase
-                .from('produtos')
-                .select('id, nome')
-                .in('id', ids);
-
-            if (error) {
+            let products: ShippingProductWeightRow[];
+            try {
+                products = await fetchProductsWeightByIds(ids);
+            } catch (error) {
                 console.error('[Shipping] Erro ao consultar produtos (items):', error);
                 throw error;
             }
 
-            const productMap = new Map((products || []).map(p => [p.id, p.nome || '']));
+            const productMap = new Map(products.map(p => [p.id, p]));
             for (const item of validItems) {
-                const name = productMap.get(item.produto_id) || '';
+                const prod = productMap.get(item.produto_id);
+                const name = prod?.nome || '';
                 if (isMaskName(name)) isMask = true;
                 const qty = Math.max(1, Math.min(99, Number(item.quantidade) || 1));
-                totalCalculatedWeight += estimateItemWeightKg(name) * qty;
+                totalCalculatedWeight += resolveProductWeightKg(prod) * qty;
             }
         }
     } else if (Array.isArray(input.product_ids) && input.product_ids.length > 0) {
         const validIds = input.product_ids.filter((id: unknown) => Number.isSafeInteger(id) && Number(id) > 0);
         if (validIds.length > 0) {
-            const { data: products, error } = await supabase
-                .from('produtos')
-                .select('nome')
-                .in('id', validIds);
-
-            if (error) {
+            let products: ShippingProductWeightRow[];
+            try {
+                products = await fetchProductsWeightByIds(validIds);
+            } catch (error) {
                 console.error('[Shipping] Erro ao consultar produtos (product_ids):', error);
                 throw error;
             }
 
-            for (const p of products || []) {
+            for (const p of products) {
                 if (isMaskName(p.nome || '')) isMask = true;
-                totalCalculatedWeight += estimateItemWeightKg(p.nome || '');
+                totalCalculatedWeight += resolveProductWeightKg(p);
             }
         }
     } else if (input.product_id != null) {
         if (!Number.isSafeInteger(input.product_id) || Number(input.product_id) <= 0) {
             throw new ShippingInputError('Produto inválido para cotação.');
         }
-        const { data: product, error } = await supabase
-            .from('produtos')
-            .select('nome')
-            .eq('id', Number(input.product_id))
-            .maybeSingle();
-        if (error) throw error;
+        const product = await fetchProductWeightById(Number(input.product_id));
         if (!product) throw new ShippingInputError('Produto não encontrado.', 404);
         isMask = isMaskName(product.nome || '');
-        totalCalculatedWeight = estimateItemWeightKg(product.nome || '');
+        totalCalculatedWeight = resolveProductWeightKg(product);
     }
 
     const weight = Math.min(30.0, Math.max(0.30, totalCalculatedWeight || 0.80));

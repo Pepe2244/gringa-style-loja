@@ -23,6 +23,10 @@ export async function revalidateCampaignCache() {
     }
 
     revalidatePath('/', 'layout');
+    revalidatePath('/produto/[id]', 'page');
+    revalidatePath('/api/google-feed');
+    revalidatePath('/api/meta-feed');
+    revalidatePath('/api/pinterest-feed');
     revalidatePath('/admin', 'layout');
     return { success: true };
 }
