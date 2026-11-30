@@ -49,7 +49,7 @@ export default function PrivacyPage() {
                 { name: 'Política de Privacidade', url: '/privacidade' }
             ]} />
 
-            <main className="container py-12 px-4 sm:px-6 lg:px-8 max-w-4xl mx-auto text-white">
+            <div className="container py-12 px-4 sm:px-6 lg:px-8 max-w-4xl mx-auto text-white">
                 <div 
                     style={{ 
                         marginTop: '20px', 
@@ -143,7 +143,7 @@ export default function PrivacyPage() {
                             <li><strong>Revogação de Consentimento:</strong> Para rifas ou comunicações de marketing.</li>
                         </ul>
                         <p>
-                            Para qualquer uma dessas solicitações, basta entrar em contato conosco pelo nosso WhatsApp de Suporte: <a href={buildWhatsAppUrl()} target="_blank" rel="noopener noreferrer" className="text-amber-400 hover:underline">+55 {getWhatsAppFormatted()}</a>.
+                            Para qualquer uma dessas solicitações, basta entrar em contato conosco pelo nosso WhatsApp de Suporte: <a href={buildWhatsAppUrl()} target="_blank" rel="noopener noreferrer" className="text-amber-400 underline underline-offset-4 hover:text-amber-300">+55 {getWhatsAppFormatted()}</a>.
                         </p>
 
                         <h2 className="text-xl font-bold text-amber-500 pt-4 border-b border-zinc-800 pb-2">
@@ -172,7 +172,7 @@ export default function PrivacyPage() {
                             Podemos atualizar esta política periodicamente. Notificaremos mudanças significativas via site ou e-mail.
                         </p>
 
-                        <p style={{ marginTop: '20px', fontStyle: 'italic', color: '#888' }}>
+                        <p style={{ marginTop: '20px', fontStyle: 'italic', color: '#a1a1aa' }}>
                             Última atualização: Abril de 2026.
                         </p>
 
@@ -188,7 +188,7 @@ export default function PrivacyPage() {
                         </div>
                     </div>
                 </div>
-            </main>
+            </div>
         </>
     );
 }

@@ -31,7 +31,7 @@ const ProductFAQ: React.FC<ProductFAQProps> = ({ faqs }) => {
           textAlign: 'left' 
         }}
       >
-        <h3 
+        <h2 
           style={{ 
             fontSize: '1.8rem', 
             marginBottom: '25px', 
@@ -44,7 +44,7 @@ const ProductFAQ: React.FC<ProductFAQProps> = ({ faqs }) => {
           }}
         >
           Perguntas Frequentes
-        </h3>
+        </h2>
 
         {faqs.map((faq, index) => {
           const isLast = index === faqs.length - 1;

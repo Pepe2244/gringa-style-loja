@@ -117,6 +117,7 @@ export default function ProductFilters({
                             </button>
                         )}
                         <Search
+                            aria-hidden="true"
                             size={18}
                             style={{
                                 position: 'absolute',
@@ -155,6 +156,7 @@ export default function ProductFilters({
                 {isMobile && (
                     <button
                         type="button"
+                        aria-expanded={showMobileFilters}
                         onClick={() => setShowMobileFilters(prev => !prev)}
                         className="filter-toggle-button"
                         style={{
@@ -272,6 +274,7 @@ export default function ProductFilters({
                     <nav aria-label="Categorias da Loja" style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '14px', paddingTop: '12px', borderTop: '1px solid #222' }}>
                         <Link
                             href="/loja"
+                            aria-current={selectedCategory === null ? 'page' : undefined}
                             style={{
                                 padding: '5px 12px',
                                 borderRadius: '16px',
@@ -290,6 +293,7 @@ export default function ProductFilters({
                             <Link
                                 key={cat.id}
                                 href={`/categoria/${cat.id}`}
+                                aria-current={selectedCategory === cat.id ? 'page' : undefined}
                                 style={{
                                     padding: '5px 12px',
                                     borderRadius: '16px',

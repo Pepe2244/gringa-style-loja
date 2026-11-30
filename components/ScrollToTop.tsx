@@ -53,12 +53,14 @@ export default function ScrollToTop() {
       <button
         type="button"
         onClick={scrollToTop}
+        tabIndex={isVisible ? 0 : -1}
+        aria-hidden={!isVisible}
         aria-label="Voltar ao topo da página"
         title="Voltar ao topo"
-        className={`group fixed bottom-6 left-6 z-[998] flex items-center gap-2.5 rounded-full bg-[#0F172A]/95 backdrop-blur-md p-1.5 sm:pr-4 text-white border border-[#D95B16]/55 shadow-[0_10px_28px_rgba(15,23,42,0.32)] transition-all duration-300 hover:border-[#D95B16] hover:bg-[#0F172A] hover:-translate-y-0.5 hover:shadow-[0_14px_32px_rgba(217,91,22,0.28)] focus:outline-none focus:ring-2 focus:ring-[#D95B16] focus:ring-offset-2 cursor-pointer ${
+        className={`group fixed bottom-6 left-6 z-[998] flex items-center gap-2.5 rounded-full bg-[#0F172A]/95 backdrop-blur-md p-1.5 sm:pr-4 text-white border border-[#D95B16]/55 shadow-[0_10px_28px_rgba(15,23,42,0.32)] transition-all duration-300 hover:border-[#D95B16] hover:bg-[#0F172A] hover:-translate-y-0.5 hover:shadow-[0_14px_32px_rgba(217,91,22,0.28)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D95B16] focus-visible:ring-offset-2 cursor-pointer ${
           isVisible
-            ? "opacity-100 translate-y-0"
-            : "opacity-0 translate-y-8 pointer-events-none"
+            ? "visible opacity-100 translate-y-0"
+            : "invisible opacity-0 translate-y-8 pointer-events-none"
         }`}
       >
         <span className="relative flex h-10 w-10 items-center justify-center">
@@ -123,11 +125,13 @@ export default function ScrollToTop() {
     <button
       type="button"
       onClick={scrollToTop}
+      tabIndex={isVisible ? 0 : -1}
+      aria-hidden={!isVisible}
       aria-label="Voltar ao topo"
-      className={`fixed bottom-6 right-6 z-50 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--cor-destaque)] text-[var(--cor-fundo)] shadow-lg transition-all duration-300 hover:brightness-110 hover:scale-110 focus:outline-none focus:ring-2 focus:ring-[var(--cor-destaque)] focus:ring-offset-2 ${
+      className={`fixed bottom-6 right-6 z-50 flex h-14 w-14 items-center justify-center rounded-full bg-[var(--cor-destaque)] text-[var(--cor-fundo)] shadow-lg transition-all duration-300 hover:brightness-110 hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--cor-destaque)] focus-visible:ring-offset-2 ${
         isVisible
-          ? "opacity-100 translate-y-0"
-          : "opacity-0 translate-y-10 pointer-events-none"
+          ? "visible opacity-100 translate-y-0"
+          : "invisible opacity-0 translate-y-10 pointer-events-none"
       }`}
     >
       {/* Ícone de seta para cima em SVG puro para não depender de bibliotecas externas */}

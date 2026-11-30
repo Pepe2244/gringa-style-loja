@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import Image from 'next/image';
 import { 
   Sparkles, 
@@ -146,6 +146,27 @@ export default function GSPortfolio({ dynamicImages = [] }: GSPortfolioProps) {
   const [selectedCategory, setSelectedCategory] = useState<PortfolioCategory>('todos');
   const [modalItem, setModalItem] = useState<PortfolioItem | null>(null);
   const [sliderPosition, setSliderPosition] = useState<number>(50);
+  const closeModalBtnRef = useRef<HTMLButtonElement>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!modalItem) return;
+    prevFocusRef.current = document.activeElement as HTMLElement | null;
+    const focusTimer = window.requestAnimationFrame(() => {
+      closeModalBtnRef.current?.focus();
+    });
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setModalItem(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.cancelAnimationFrame(focusTimer);
+      window.removeEventListener('keydown', handleKeyDown);
+      prevFocusRef.current?.focus();
+    };
+  }, [modalItem]);
 
   // Combina os dados base com quaisquer imagens extras vindas do Supabase (se houver)
   const allProjects = useMemo(() => {
@@ -237,15 +258,14 @@ export default function GSPortfolio({ dynamicImages = [] }: GSPortfolioProps) {
 
         {/* Barra de Filtros */}
         <div className="portfolio-filter-container">
-          <div className="portfolio-filters" role="tablist" aria-label="Filtrar projetos por especialidade">
+          <div className="portfolio-filters" role="group" aria-label="Filtrar projetos por especialidade">
             {CATEGORIAS.map((cat) => {
               const active = selectedCategory === cat.id;
               return (
                 <button
                   key={cat.id}
                   type="button"
-                  role="tab"
-                  aria-selected={active}
+                  aria-pressed={active}
                   onClick={() => setSelectedCategory(cat.id)}
                   className={`portfolio-filter-btn ${active ? 'is-active' : ''}`}
                 >
@@ -295,6 +315,10 @@ export default function GSPortfolio({ dynamicImages = [] }: GSPortfolioProps) {
                 {/* Botão de Expandir no Hover */}
                 <button
                   type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleOpenModal(item);
+                  }}
                   aria-label={`Ampliar detalhes de ${item.title}`}
                   className="portfolio-expand-btn"
                 >
@@ -331,7 +355,7 @@ export default function GSPortfolio({ dynamicImages = [] }: GSPortfolioProps) {
         <div className="portfolio-bottom-box">
           <div className="portfolio-bottom-content">
             <span className="portfolio-bottom-kicker">ENGENHARIA DE PLANTÃO</span>
-            <h4>Precisa de reparo emergencial ou fabricação especializada?</h4>
+            <h3>Precisa de reparo emergencial ou fabricação especializada?</h3>
             <p>
               Envie fotos, memoriais ou desenhos técnicos. Nossa equipe de engenharia analisa a viabilidade e entrega a proposta técnica com rapidez.
             </p>
@@ -355,6 +379,7 @@ export default function GSPortfolio({ dynamicImages = [] }: GSPortfolioProps) {
           onClick={handleCloseModal}
           role="dialog"
           aria-modal="true"
+          aria-labelledby="portfolio-modal-title"
         >
           <div 
             className="portfolio-modal-content" 
@@ -362,6 +387,7 @@ export default function GSPortfolio({ dynamicImages = [] }: GSPortfolioProps) {
           >
             {/* Botão Fechar */}
             <button
+              ref={closeModalBtnRef}
               type="button"
               className="portfolio-modal-close"
               onClick={handleCloseModal}
@@ -448,7 +474,7 @@ export default function GSPortfolio({ dynamicImages = [] }: GSPortfolioProps) {
                   {modalItem.categoryLabel}
                 </div>
 
-                <h3 className="portfolio-modal-title">{modalItem.title}</h3>
+                <h3 id="portfolio-modal-title" className="portfolio-modal-title">{modalItem.title}</h3>
 
                 <div className="portfolio-specs-list">
                   <div className="portfolio-spec-item">
@@ -732,8 +758,14 @@ export default function GSPortfolio({ dynamicImages = [] }: GSPortfolioProps) {
           box-shadow: 0 4px 10px rgba(0,0,0,0.12);
         }
 
-        .portfolio-card:hover .portfolio-expand-btn {
+        .portfolio-card:hover .portfolio-expand-btn,
+        .portfolio-expand-btn:focus-visible {
           opacity: 1;
+        }
+
+        .portfolio-expand-btn:focus-visible {
+          outline: 2px solid #B84507;
+          outline-offset: 2px;
         }
 
         .portfolio-expand-btn:hover {
@@ -824,6 +856,7 @@ export default function GSPortfolio({ dynamicImages = [] }: GSPortfolioProps) {
           margin-bottom: 6px;
         }
 
+        .portfolio-bottom-content h3,
         .portfolio-bottom-content h4 {
           font-family: var(--fonte-titulos, sans-serif);
           font-size: 1.45rem;
@@ -1018,7 +1051,7 @@ export default function GSPortfolio({ dynamicImages = [] }: GSPortfolioProps) {
           width: 100%;
           padding: 15px 20px;
           background: #25D366;
-          color: #ffffff;
+          color: #052e16;
           border-radius: 8px;
           font-weight: 800;
           font-size: 0.88rem;

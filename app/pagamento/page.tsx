@@ -234,18 +234,20 @@ function PaymentContent() {
                 </div>
 
                 <div className="area-pix" style={{ textAlign: 'center' }}>
-                    <h3 style={{ marginBottom: '15px', color: '#fff' }}>Pagamento via PIX</h3>
+                    <h2 style={{ fontSize: '1.17rem', marginBottom: '15px', color: '#fff' }}>Pagamento via PIX</h2>
                     <p style={{ marginBottom: '15px', color: '#ccc' }}>Copie a chave e pague no seu banco:</p>
 
                     <div className="chave-pix-container" style={{ display: 'flex', gap: '10px', marginBottom: '20px' }}>
                         <input
                             type="text"
+                            aria-label="Chave PIX para pagamento"
                             value={pixKey}
                             readOnly
                             placeholder="Chave não configurada"
                             style={{ flex: 1, padding: '12px', borderRadius: '5px', border: '1px solid #555', background: '#111', color: '#fff', textAlign: 'center' }}
                         />
                         <button
+                            type="button"
                             onClick={copiarChavePix}
                             style={{
                                 padding: '0 20px',
@@ -278,14 +280,14 @@ function PaymentContent() {
                                 }}
                             />
                         </div>
-                        <p style={{ fontSize: '0.8em', color: '#888' }}>(QR Code ilustrativo)</p>
+                        <p style={{ fontSize: '0.8em', color: '#a1a1aa' }}>(QR Code ilustrativo)</p>
                     </div>
                 </div>
 
                 <hr style={{ borderColor: '#444', margin: '30px 0' }} />
 
                 <div className="passo-a-passo" style={{ textAlign: 'left', marginBottom: '30px' }}>
-                    <h3 style={{ color: 'var(--cor-destaque)', marginBottom: '10px' }}>Próximos Passos:</h3>
+                    <h2 style={{ fontSize: '1.17rem', color: 'var(--cor-destaque)', marginBottom: '10px' }}>Próximos Passos:</h2>
                     <ol style={{ paddingLeft: '20px', color: '#ccc', lineHeight: '1.6' }}>
                         <li>Faça o pagamento do valor exato.</li>
                         <li>Envie o comprovante no WhatsApp.</li>
@@ -294,6 +296,7 @@ function PaymentContent() {
                 </div>
 
                 <button
+                    type="button"
                     className="btn"
                     onClick={enviarComprovante}
                     style={{
@@ -305,7 +308,7 @@ function PaymentContent() {
                         justifyContent: 'center',
                         gap: '10px',
                         background: '#25D366',
-                        color: 'white',
+                        color: '#052e16',
                         cursor: 'pointer',
                         fontWeight: 'bold'
                     }}

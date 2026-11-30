@@ -641,6 +641,9 @@ text-align: center;
 border-radius: 5px;
 cursor: pointer;
 font-weight: bold;
+font-family: inherit;
+font-size: 1rem;
+line-height: 1.2;
 border: 1px solid #555;
 transition: all 0.2s ease;
 user-select: none;
@@ -688,6 +691,7 @@ display: none;
 animation: fadeIn 0.3s ease-out;
 }
 
+.resumo-selecao h3,
 .resumo-selecao h4 {
 color: var(--cor-destaque);
 margin-bottom: 15px;
@@ -1432,6 +1436,7 @@ letter-spacing: 1px;
 .dual-path-trust .container { margin-bottom: 0; padding-bottom: 30px; }
 .dual-path-contact { padding: 50px 0 10px; }
 .dual-path-contact-box { display: flex; align-items: center; justify-content: space-between; gap: 30px; padding-top: 30px; }
+.dual-path-contact-box h2,
 .dual-path-contact-box h3 { font-family: var(--fonte-titulos); font-size: 32px; color: var(--cor-texto); margin-top: 8px; }
 .dual-path-contact-actions { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; justify-content: center; }
 .dual-path-email { color: var(--cor-texto); }

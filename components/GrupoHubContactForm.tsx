@@ -49,10 +49,11 @@ export default function GrupoHubContactForm() {
     <div className="b2b-contact-form" style={{ maxWidth: '600px', margin: '0 auto', width: '100%' }}>
       {/* Seletor de Departamento */}
       <div className="form-campo" style={{ marginBottom: '20px' }}>
-        <label style={{ display: 'block', color: '#ccc', marginBottom: '8px', fontWeight: 'bold' }}>Selecione o Assunto / Destino</label>
-        <div style={{ display: 'flex', gap: '10px' }}>
+        <span id="hub-depto-label" style={{ display: 'block', color: '#ccc', marginBottom: '8px', fontWeight: 'bold' }}>Selecione o Assunto / Destino</span>
+        <div role="group" aria-labelledby="hub-depto-label" style={{ display: 'flex', gap: '10px' }}>
           <button
             type="button"
+            aria-pressed={departamento === 'loja'}
             onClick={() => setDepartamento('loja')}
             style={{
               flex: 1,
@@ -69,6 +70,7 @@ export default function GrupoHubContactForm() {
           </button>
           <button
             type="button"
+            aria-pressed={departamento === 'soldas'}
             onClick={() => setDepartamento('soldas')}
             style={{
               flex: 1,

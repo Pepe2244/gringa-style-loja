@@ -572,19 +572,27 @@ export default function GSServicosIndustriaisPage({ initialAssets = [] }: { init
 
         <div className="gs-clients-marquee" aria-label="Carrossel de indústrias parceiras">
           <div className="gs-clients-marquee-track">
-            {carouselItems.map((client, idx) => (
-              <div key={`${client.name}-${idx}`} className="gs-client-card" title={client.name}>
-                <div className="gs-client-logo-box">
-                  <Image
-                    src={client.src}
-                    alt={client.name}
-                    fill
-                    sizes="160px"
-                    className="object-contain"
-                  />
+            {carouselItems.map((client, idx) => {
+              const isDuplicate = idx >= clientesFinais.length;
+              return (
+                <div
+                  key={`${client.name}-${idx}`}
+                  className="gs-client-card"
+                  title={client.name}
+                  aria-hidden={isDuplicate ? 'true' : undefined}
+                >
+                  <div className="gs-client-logo-box">
+                    <Image
+                      src={client.src}
+                      alt={isDuplicate ? '' : client.name}
+                      fill
+                      sizes="160px"
+                      className="object-contain"
+                    />
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </section>
@@ -873,7 +881,7 @@ export default function GSServicosIndustriaisPage({ initialAssets = [] }: { init
             <div className="gs-box-big-prazo gs-card-hover">
               <span className="text-accent text-xs font-bold tracking-widest uppercase block mb-2">— POR QUE NOS ESCOLHER?</span>
               <strong className="text-6xl md:text-8xl font-black text-accent block leading-none">100%</strong>
-              <h3 className="text-2xl md:text-3xl font-black text-slate-900 mt-2 mb-4 tracking-tight">PROJETOS NO PRAZO</h3>
+              <h2 className="text-2xl md:text-3xl font-black text-slate-900 mt-2 mb-4 tracking-tight">PROJETOS NO PRAZO</h2>
               <p className="text-slate-600 text-sm leading-relaxed">
                 Compromisso total com os cronogramas acordados, garantindo que sua operação não pare. Nossa eficiência é o seu ganho real de produtividade.
               </p>
@@ -881,20 +889,20 @@ export default function GSServicosIndustriaisPage({ initialAssets = [] }: { init
 
             <div className="flex flex-col justify-between gap-5">
               <div className="gs-card-hover bg-white p-7 rounded-2xl border border-slate-200 border-l-[5px] border-l-[#D95B16] shadow-sm">
-                <h4 className="text-accent font-extrabold text-lg mb-2 flex items-center gap-2">
+                <h3 className="text-accent font-extrabold text-lg mb-2 flex items-center gap-2">
                   <Award className="w-5 h-5 text-accent flex-shrink-0" />
                   QUALIDADE CERTIFICADA (ASME &amp; ANSI)
-                </h4>
+                </h3>
                 <p className="text-slate-600 text-xs leading-relaxed">
                   Seguimos rigorosamente todos os procedimentos e normas técnicas (ASME, ANSI) para garantir a integridade estrutural, estanqueidade e durabilidade de nossos serviços.
                 </p>
               </div>
 
               <div className="gs-card-hover bg-white p-7 rounded-2xl border border-slate-200 border-l-[5px] border-l-[#D95B16] shadow-sm">
-                <h4 className="text-accent font-extrabold text-lg mb-2 flex items-center gap-2">
+                <h3 className="text-accent font-extrabold text-lg mb-2 flex items-center gap-2">
                   <HardHat className="w-5 h-5 text-accent flex-shrink-0" />
                   SEGURANÇA EM PRIMEIRO LUGAR (NR-33 &amp; NR-35)
-                </h4>
+                </h3>
                 <p className="text-slate-600 text-xs leading-relaxed">
                   Nossa equipe utiliza todos os EPIs necessários, possui certificações para trabalho em altura e espaço confinado e segue protocolos rigorosos para um ambiente livre de acidentes.
                 </p>
@@ -983,6 +991,7 @@ export default function GSServicosIndustriaisPage({ initialAssets = [] }: { init
                 <input
                   type="text"
                   name="nome"
+                  aria-label="Seu nome completo"
                   value={formData.nome}
                   onChange={handleChange}
                   placeholder="Seu Nome completo *"
@@ -992,6 +1001,7 @@ export default function GSServicosIndustriaisPage({ initialAssets = [] }: { init
                 <input
                   type="text"
                   name="empresa"
+                  aria-label="Nome da empresa"
                   value={formData.empresa}
                   onChange={handleChange}
                   placeholder="Nome da Empresa"
@@ -1003,6 +1013,7 @@ export default function GSServicosIndustriaisPage({ initialAssets = [] }: { init
                 <input
                   type="email"
                   name="email"
+                  aria-label="Seu e-mail corporativo"
                   value={formData.email}
                   onChange={handleChange}
                   placeholder="Seu E-mail *"
@@ -1012,6 +1023,7 @@ export default function GSServicosIndustriaisPage({ initialAssets = [] }: { init
                 <input
                   type="tel"
                   name="telefone"
+                  aria-label="Telefone ou WhatsApp"
                   value={formData.telefone}
                   onChange={handleChange}
                   placeholder="Telefone / WhatsApp *"
@@ -1040,6 +1052,7 @@ export default function GSServicosIndustriaisPage({ initialAssets = [] }: { init
 
               <textarea
                 name="mensagem"
+                aria-label="Detalhes técnicos da demanda"
                 value={formData.mensagem}
                 onChange={handleChange}
                 rows={3}
@@ -1588,6 +1601,10 @@ export default function GSServicosIndustriaisPage({ initialAssets = [] }: { init
         @media (prefers-reduced-motion: reduce) {
           html:has(.gs-pdf-theme) {
             scroll-behavior: auto;
+          }
+
+          .gs-clients-marquee-track {
+            animation: none !important;
           }
 
           [data-gs-reveal].gs-reveal-ready,

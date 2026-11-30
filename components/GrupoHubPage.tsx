@@ -84,7 +84,7 @@ export default function GrupoHubPage() {
         <div className="container dual-path-contact-box" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
           <div style={{ textAlign: 'center', marginBottom: '30px' }}>
             <span className="dual-path-section-label">Contato Direto</span>
-            <h3>Fale com a equipe do Grupo Gringa Style.</h3>
+            <h2>Fale com a equipe do Grupo Gringa Style.</h2>
             <p style={{ color: '#aaa', marginTop: '8px' }}>Preencha seus dados, selecione o setor de destino e escolha entre WhatsApp ou E-mail.</p>
           </div>
 

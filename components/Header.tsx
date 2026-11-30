@@ -154,6 +154,7 @@ export default function Header() {
                 </Link>
 
                 <nav
+                    id="menu-navegacao"
                     className={`navegacao ${isMenuOpen ? 'menu-aberto !absolute !top-full !left-0 !w-full !flex !flex-col !bg-black/80 !backdrop-blur-md !py-4 !gap-3 !border-t !border-white/10 !shadow-2xl' : 'hidden md:flex'}`}
                     style={isMenuOpen ? { zIndex: 49 } : {}}
                 >
@@ -252,7 +253,7 @@ export default function Header() {
                                 onClick={handleNavClick}
                                 className="hidden md:inline-flex items-center justify-center px-4 py-2 rounded-md font-bold text-xs uppercase tracking-wider transition-all shadow-md hover:brightness-110"
                                 style={{
-                                    backgroundColor: '#D95B16',
+                                    backgroundColor: '#B84507',
                                     color: '#ffffff',
                                 }}
                             >
@@ -261,9 +262,12 @@ export default function Header() {
                         )}
 
                         <button
+                            type="button"
                             id="hamburger-btn"
                             className="hamburger-btn md:hidden"
-                            aria-label="Abrir menu de navegação"
+                            aria-label={isMenuOpen ? 'Fechar menu de navegação' : 'Abrir menu de navegação'}
+                            aria-expanded={isMenuOpen}
+                            aria-controls="menu-navegacao"
                             onClick={toggleMenu}
                         >
                             {isMenuOpen ? <X size={32} /> : <Menu size={32} />}
@@ -272,7 +276,7 @@ export default function Header() {
             </div>
         </header>
 
-        {isMenuOpen && <div className="overlay-menu !fixed !inset-0 !bg-black/50 !backdrop-blur-sm" onClick={closeMenu} style={{ zIndex: 40 }}></div>}
+        {isMenuOpen && <div className="overlay-menu !fixed !inset-0 !bg-black/50 !backdrop-blur-sm" aria-hidden="true" onClick={closeMenu} style={{ zIndex: 40 }}></div>}
         </>
     );
 }

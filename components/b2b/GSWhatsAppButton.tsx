@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { MessageSquare, Phone, X } from 'lucide-react';
 
 const GS_ENGINEERING_CONTACTS = [
@@ -11,6 +11,17 @@ const GS_ENGINEERING_CONTACTS = [
 
 export default function GSWhatsAppButton() {
   const [isOpen, setIsOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen]);
 
   const buildContactUrl = (nome: string, numeroLimpo: string) => {
     const message = `Olá ${nome}! Gostaria de falar com a engenharia da GS Soluções Industriais para solicitar um orçamento.`;
@@ -76,11 +87,13 @@ export default function GSWhatsAppButton() {
         <button
           type="button"
           onClick={() => setIsOpen(!isOpen)}
+          aria-expanded={isOpen}
+          aria-haspopup="dialog"
           aria-label="Abrir atendimento WhatsApp da GS Soluções Industriais"
           className="gs-whatsapp-main-btn"
         >
           <span className="gs-whatsapp-pulse" />
-          <MessageSquare className="w-6 h-6 text-white relative z-10" />
+          <MessageSquare className="w-6 h-6 text-[#052e16] relative z-10" />
         </button>
       </div>
 

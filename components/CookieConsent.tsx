@@ -28,7 +28,10 @@ export default function CookieConsent() {
     if (!show) return null;
 
     return (
-        <div style={{
+        <div
+            role="region"
+            aria-label="Preferências de cookies e privacidade"
+            style={{
             position: 'fixed',
             bottom: 0,
             left: 0,
@@ -53,6 +56,7 @@ export default function CookieConsent() {
             </p>
             <div style={{ display: 'flex', gap: '10px', flexShrink: 0 }}>
                 <button
+                    type="button"
                     onClick={reject}
                     aria-label="Rejeitar cookies não essenciais"
                     style={{
@@ -68,6 +72,7 @@ export default function CookieConsent() {
                     Rejeitar
                 </button>
                 <button
+                    type="button"
                     onClick={accept}
                     aria-label="Aceitar todos os cookies"
                     style={{

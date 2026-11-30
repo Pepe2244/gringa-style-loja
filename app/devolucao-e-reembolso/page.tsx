@@ -48,7 +48,7 @@ export default function DevolucaoReembolsoPage() {
                 { name: 'Trocas e Devoluções', url: '/devolucao-e-reembolso' }
             ]} />
             
-            <main className="container py-12 px-4 sm:px-6 lg:px-8 max-w-4xl mx-auto text-white">
+            <div className="container py-12 px-4 sm:px-6 lg:px-8 max-w-4xl mx-auto text-white">
                 <div 
                     style={{ 
                         marginTop: '20px', 
@@ -130,7 +130,7 @@ export default function DevolucaoReembolsoPage() {
                             <li><strong>Cartão:</strong> Estorno em até 2 faturas dependendo da operadora.</li>
                         </ul>
 
-                        <p style={{ marginTop: '20px', fontStyle: 'italic', color: '#888' }}>
+                        <p style={{ marginTop: '20px', fontStyle: 'italic', color: '#a1a1aa' }}>
                             Última atualização: Abril de 2026.
                         </p>
 
@@ -146,7 +146,7 @@ export default function DevolucaoReembolsoPage() {
                         </div>
                     </div>
                 </div>
-            </main>
+            </div>
         </>
     );
 }

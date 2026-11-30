@@ -65,7 +65,7 @@ export default function ShippingEstimator({ productId }: { productId?: number })
     return (
         <div style={{ marginTop: '20px', padding: '15px', backgroundColor: '#1a1a1a', borderRadius: '8px', border: '1px solid #333' }}>
             <h2 style={{ fontSize: '1rem', marginBottom: '10px', color: '#fff', display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 600 }}>
-                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="1" y="3" width="15" height="13"></rect><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon><circle cx="5.5" cy="18.5" r="2.5"></circle><circle cx="18.5" cy="18.5" r="2.5"></circle></svg>
+                <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="1" y="3" width="15" height="13"></rect><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"></polygon><circle cx="5.5" cy="18.5" r="2.5"></circle><circle cx="18.5" cy="18.5" r="2.5"></circle></svg>
                 Calcular Frete e Prazo
             </h2>
             
@@ -88,7 +88,11 @@ export default function ShippingEstimator({ productId }: { productId?: number })
                         <option value="PT">🇵🇹 Portugal</option>
                         <option value="INT">🌍 Outro País</option>
                     </select>
+                    <label htmlFor="shipping-estimator-cep" className="sr-only">
+                        {country === 'BR' ? 'CEP para cálculo de frete' : 'Código postal para cálculo de frete'}
+                    </label>
                     <input
+                        id="shipping-estimator-cep"
                         type="text"
                         placeholder={country === 'BR' ? "Seu CEP" : "Postal Code"}
                         value={cep}
@@ -108,6 +112,7 @@ export default function ShippingEstimator({ productId }: { productId?: number })
                 </div>
                 {/* Linha 2: Botão ocupa largura total */}
                 <button
+                    type="button"
                     onClick={handleCalculate}
                     disabled={loading}
                     style={{ width: '100%', padding: '10px', background: 'var(--cor-destaque)', color: '#111', border: 'none', borderRadius: '6px', fontWeight: 'bold', cursor: loading ? 'not-allowed' : 'pointer', opacity: loading ? 0.7 : 1 }}
@@ -116,26 +121,28 @@ export default function ShippingEstimator({ productId }: { productId?: number })
                 </button>
             </div>
 
-            {searched && !loading && options.length > 0 && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    {options.map((opt) => {
-                        const price = parseFloat(String(opt.custom_price ?? opt.price));
-                        const days = opt.custom_delivery_time ?? opt.delivery_time;
-                        return (
-                            <div key={opt.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#111', padding: '10px 12px', borderRadius: '6px', border: '1px solid #333' }}>
-                                <div style={{ display: 'flex', flexDirection: 'column' }}>
-                                    <span style={{ fontWeight: 'bold', fontSize: '0.9rem', color: '#eee' }}>{opt.name}</span>
-                                    <span style={{ fontSize: '0.75rem', color: '#888' }}>Entrega em até {days} dias úteis</span>
-                                    {opt.is_estimate && <span style={{ fontSize: '0.75rem', color: '#d6b36a' }}>Estimativa; confirmar no WhatsApp</span>}
+            <div role="status" aria-live="polite">
+                {searched && !loading && options.length > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        {options.map((opt) => {
+                            const price = parseFloat(String(opt.custom_price ?? opt.price));
+                            const days = opt.custom_delivery_time ?? opt.delivery_time;
+                            return (
+                                <div key={opt.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#111', padding: '10px 12px', borderRadius: '6px', border: '1px solid #333' }}>
+                                    <div style={{ display: 'flex', flexDirection: 'column' }}>
+                                        <span style={{ fontWeight: 'bold', fontSize: '0.9rem', color: '#eee' }}>{opt.name}</span>
+                                        <span style={{ fontSize: '0.75rem', color: '#a1a1aa' }}>Entrega em até {days} dias úteis</span>
+                                        {opt.is_estimate && <span style={{ fontSize: '0.75rem', color: '#d6b36a' }}>Estimativa; confirmar no WhatsApp</span>}
+                                    </div>
+                                    <span style={{ fontWeight: 'bold', color: 'var(--cor-destaque)', fontSize: '0.95rem' }}>
+                                        R$ {price.toFixed(2).replace('.', ',')}
+                                    </span>
                                 </div>
-                                <span style={{ fontWeight: 'bold', color: 'var(--cor-destaque)', fontSize: '0.95rem' }}>
-                                    R$ {price.toFixed(2).replace('.', ',')}
-                                </span>
-                            </div>
-                        );
-                    })}
-                </div>
-            )}
+                            );
+                        })}
+                    </div>
+                )}
+            </div>
         </div>
     );
 }

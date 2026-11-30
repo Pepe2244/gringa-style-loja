@@ -107,9 +107,9 @@ export default function HistoricoPage() {
                                                 }}
                                             />
                                             <div>
-                                                <h3 style={{ margin: 0, color: 'var(--cor-destaque)', fontSize: '1.4rem', fontFamily: 'var(--fonte-titulos)' }}>
+                                                <h2 style={{ margin: 0, color: 'var(--cor-destaque)', fontSize: '1.4rem', fontFamily: 'var(--fonte-titulos)' }}>
                                                     {rifa.nome_premio}
-                                                </h3>
+                                                </h2>
                                                 <p style={{ margin: '5px 0 0 0', color: '#ccc', fontSize: '0.9rem' }}>
                                                     Sorteio realizado • {rifa.total_numeros} números
                                                 </p>

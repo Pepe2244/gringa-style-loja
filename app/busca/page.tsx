@@ -52,17 +52,17 @@ const matchesSearchTerm = (product: Product, term: string): boolean => {
 export default function SearchPage() {
     return (
         <Suspense fallback={
-            <main className="container" style={{ padding: '48px 0', textAlign: 'center' }}>
+            <div className="container" style={{ padding: '48px 0', textAlign: 'center' }}>
                 <h1 style={{ fontFamily: 'var(--fonte-titulos)', fontSize: '2.5rem', marginBottom: '20px', color: 'var(--cor-destaque)' }}>
                     Busca de Produtos
                 </h1>
-                <p style={{ color: '#888' }}>Carregando busca...</p>
+                <p style={{ color: '#a1a1aa' }}>Carregando busca...</p>
                 <DirectPurchaseModal
                     isOpen={false}
                     onClose={() => { }}
                     product={null}
                 />
-            </main>
+            </div>
         }>
             <SearchPageContent />
         </Suspense>
@@ -253,7 +253,7 @@ function SearchPageContent() {
     }, [loading, hasMore]);
 
     return (
-        <main style={{ minHeight: '60vh', padding: '20px 0' }}>
+        <div style={{ minHeight: '60vh', padding: '20px 0' }}>
             <div className="container">
                 <h1 style={{
                     fontFamily: 'var(--fonte-titulos)',
@@ -281,7 +281,7 @@ function SearchPageContent() {
                 />
 
                 {loading ? (
-                    <div style={{ textAlign: 'center', padding: '40px', color: '#888' }}>
+                    <div role="status" aria-live="polite" style={{ textAlign: 'center', padding: '40px', color: '#a1a1aa' }}>
                         <p>Buscando produtos...</p>
                     </div>
                 ) : visibleProducts.length === 0 ? (
@@ -293,8 +293,8 @@ function SearchPageContent() {
                         border: '1px solid #222',
                         marginTop: '30px'
                     }}>
-                        <h2 style={{ color: '#888', marginBottom: '15px' }}>Nenhum produto encontrado</h2>
-                        <p style={{ color: '#666', marginBottom: '20px' }}>
+                        <h2 style={{ color: '#a1a1aa', marginBottom: '15px' }}>Nenhum produto encontrado</h2>
+                        <p style={{ color: '#a1a1aa', marginBottom: '20px' }}>
                             Tente refinar sua busca ou ajuste os filtros acima
                         </p>
                         <button
@@ -353,7 +353,7 @@ function SearchPageContent() {
                             name={`Resultados de Busca: ${query || 'Produtos'} | Gringa Style`}
                         />
 
-                        <div style={{ marginTop: '30px', marginBottom: '20px', color: '#888' }}>
+                        <div role="status" aria-live="polite" style={{ marginTop: '30px', marginBottom: '20px', color: '#a1a1aa' }}>
                             Encontrados <strong style={{ color: 'var(--cor-destaque)' }}>{allMatchedProducts.length}</strong> produtos
                             {hasMore && <span> (role para ver mais)</span>}
                         </div>
@@ -377,11 +377,11 @@ function SearchPageContent() {
                             }}
                         >
                             {hasMore ? (
-                                <p style={{ color: '#666' }}>
+                                <p style={{ color: '#a1a1aa' }}>
                                     Role para baixo para ver mais produtos
                                 </p>
                             ) : (
-                                <p style={{ color: '#666' }}>
+                                <p style={{ color: '#a1a1aa' }}>
                                     Você viu todos os produtos disponíveis
                                 </p>
                             )}
@@ -401,6 +401,6 @@ function SearchPageContent() {
                 onClose={() => setQuickViewProduct(null)}
                 product={quickViewProduct}
             />
-        </main>
+        </div>
     );
 }

@@ -129,6 +129,7 @@ function TrackingContent() {
             <div className="search-container" style={{ maxWidth: '500px', margin: '0 auto 30px' }}>
                 <input
                     type="search"
+                    aria-label="Buscar participante por nome ou número"
                     placeholder="Buscar por nome ou número..."
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
@@ -140,16 +141,16 @@ function TrackingContent() {
                 {filteredParticipantes.length === 0 ? (
                     <div style={{ textAlign: 'center', padding: '60px 20px' }}>
                         <div style={{ fontSize: '56px', marginBottom: '16px' }}>🔍</div>
-                        <h3 style={{ color: '#fff', marginBottom: '8px' }}>
+                        <h2 style={{ color: '#fff', marginBottom: '8px', fontSize: '1.17rem' }}>
                             {searchTerm ? 'Nenhum resultado encontrado' : 'Nenhum participante ainda'}
-                        </h3>
+                        </h2>
                         <p style={{ color: '#aaa' }}>
                             {searchTerm
                                 ? `Nenhum participante corresponde a "${searchTerm}". Tente outro nome ou número.`
                                 : 'Seja o primeiro a participar desta rifa!'}
                         </p>
                         {searchTerm && (
-                            <button onClick={() => setSearchTerm('')} style={{ marginTop: '16px', background: 'var(--cor-destaque)', border: 'none', borderRadius: '6px', padding: '10px 20px', fontWeight: 'bold', cursor: 'pointer', color: 'black' }}>
+                            <button type="button" onClick={() => setSearchTerm('')} style={{ marginTop: '16px', background: 'var(--cor-destaque)', border: 'none', borderRadius: '6px', padding: '10px 20px', fontWeight: 'bold', cursor: 'pointer', color: 'black' }}>
                                 Limpar busca
                             </button>
                         )}
@@ -163,7 +164,7 @@ function TrackingContent() {
                                 borderRadius: '8px',
                                 borderLeft: p.status_pagamento === 'pago' ? '4px solid #00ff88' : (p.status_pagamento === 'cancelado' ? '4px solid #ff4444' : '4px solid #ffcc00')
                             }}>
-                                <h4 style={{ margin: '0 0 10px 0', color: 'white' }}>{p.nome || 'Participante'}</h4>
+                                <h2 style={{ margin: '0 0 10px 0', color: 'white', fontSize: '1rem', fontWeight: 'bold' }}>{p.nome || 'Participante'}</h2>
                                 <p style={{ fontSize: '0.9em', color: '#ccc', marginBottom: '5px' }}>
                                     Status: <span style={{
                                         color: p.status_pagamento === 'pago' ? '#00ff88' : (p.status_pagamento === 'cancelado' ? '#ff4444' : '#ffcc00'),

@@ -73,6 +73,27 @@ export default function CartPage() {
     const isCheckingOutRef = useRef(false);
     const cepAbortControllerRef = useRef<AbortController | null>(null);
     const shippingAbortControllerRef = useRef<AbortController | null>(null);
+    const keepItemBtnRef = useRef<HTMLButtonElement>(null);
+    const deleteModalPrevFocusRef = useRef<HTMLElement | null>(null);
+
+    useEffect(() => {
+        if (itemToDelete === null) return;
+        deleteModalPrevFocusRef.current = document.activeElement as HTMLElement | null;
+        const focusTimer = window.requestAnimationFrame(() => {
+            keepItemBtnRef.current?.focus();
+        });
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                setItemToDelete(null);
+            }
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => {
+            window.cancelAnimationFrame(focusTimer);
+            window.removeEventListener('keydown', handleKeyDown);
+            deleteModalPrevFocusRef.current?.focus();
+        };
+    }, [itemToDelete]);
 
     useEffect(() => {
         setMounted(true);
@@ -773,6 +794,8 @@ export default function CartPage() {
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px', gap: '10px', flexWrap: 'wrap' }}>
                                         <div style={{ display: 'flex', alignItems: 'center', backgroundColor: '#000', borderRadius: '4px', border: '1px solid #444', flexShrink: 0 }}>
                                             <button 
+                                                type="button"
+                                                aria-label={`Diminuir quantidade de ${product.nome}`}
                                                 onClick={() => {
                                                     setQtyDrafts(prev => {
                                                         const next = { ...prev };
@@ -785,6 +808,7 @@ export default function CartPage() {
                                             >-</button>
                                             <input
                                                 type="number"
+                                                aria-label={`Quantidade de ${product.nome}`}
                                                 value={qtyDrafts[index] ?? String(item.quantidade)}
                                                 min="1"
                                                 max="99"
@@ -814,6 +838,8 @@ export default function CartPage() {
                                                 style={{ width: '36px', textAlign: 'center', background: 'transparent', border: 'none', color: 'white', fontWeight: 'bold', MozAppearance: 'textfield' }}
                                             />
                                             <button 
+                                                type="button"
+                                                aria-label={`Aumentar quantidade de ${product.nome}`}
                                                 onClick={() => {
                                                     setQtyDrafts(prev => {
                                                         const next = { ...prev };
@@ -832,9 +858,11 @@ export default function CartPage() {
                                     </div>
                                 </div>
                                 <button
+                                    type="button"
                                     onClick={() => setItemToDelete(index)}
+                                    aria-label={`Remover ${product.nome} do carrinho`}
                                     title="Remover item"
-                                    style={{ position: 'absolute', top: '15px', right: '15px', background: 'none', border: 'none', color: '#888', cursor: 'pointer' }}
+                                    style={{ position: 'absolute', top: '15px', right: '15px', background: 'none', border: 'none', color: '#a1a1aa', cursor: 'pointer' }}
                                 >
                                     <Trash2 size={20} />
                                 </button>
@@ -850,13 +878,14 @@ export default function CartPage() {
                 >
                     
                     <div style={{ marginBottom: '15px' }}>
-                        <label style={{ display: 'block', marginBottom: '5px', color: '#aaa', fontSize: '0.9rem' }}>Seu Nome Completo</label>
+                        <label htmlFor="cart-client-name" style={{ display: 'block', marginBottom: '5px', color: '#ccc', fontSize: '0.9rem' }}>Seu Nome Completo</label>
                         <motion.div
                             animate={{ boxShadow: focusedInput === 'name' ? '0 0 10px rgba(255, 165, 0, 0.3)' : '0 0 0px rgba(255, 165, 0, 0)' }}
                             transition={{ duration: 0.2 }}
                             style={{ borderRadius: '6px' }}
                         >
                             <input
+                                id="cart-client-name"
                                 type="text"
                                 placeholder="Para quem será o pedido?"
                                 value={clientName}
@@ -869,7 +898,7 @@ export default function CartPage() {
                     </div>
 
                     <div style={{ marginBottom: '15px' }}>
-                        <label style={{ display: 'block', marginBottom: '5px', color: '#aaa', fontSize: '0.9rem' }}>
+                        <label htmlFor="cart-client-cpf" style={{ display: 'block', marginBottom: '5px', color: '#ccc', fontSize: '0.9rem' }}>
                             {country === 'BR' ? 'CPF do Comprador' : 'Documento / ID (Opcional)'}
                         </label>
                         <motion.div
@@ -878,6 +907,7 @@ export default function CartPage() {
                             style={{ borderRadius: '6px' }}
                         >
                             <input
+                                id="cart-client-cpf"
                                 type="text"
                                 placeholder={country === 'BR' ? "000.000.000-00" : "Passaporte / Tax ID"}
                                 maxLength={country === 'BR' ? 14 : 30}
@@ -892,11 +922,12 @@ export default function CartPage() {
 
                     <div style={{ marginBottom: '15px', background: 'rgba(255,255,255,0.03)', padding: '15px', borderRadius: '8px', border: '1px solid #333' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '5px' }}>
-                            <label style={{ color: '#aaa', fontSize: '0.9rem' }}>CEP de Entrega (Opcional)</label>
-                            {loadingCep && <span style={{ fontSize: '0.8rem', color: '#25D366' }}>Buscando...</span>}
+                            <label htmlFor="cart-cep" style={{ color: '#ccc', fontSize: '0.9rem' }}>CEP de Entrega (Opcional)</label>
+                            {loadingCep && <span role="status" aria-live="polite" style={{ fontSize: '0.8rem', color: '#25D366' }}>Buscando...</span>}
                         </div>
                         <div style={{ display: 'flex', gap: '8px', marginBottom: '10px', minWidth: 0 }}>
                             <select
+                                aria-label="País de entrega"
                                 value={country}
                                 onChange={(e) => {
                                     const nextCountry = e.target.value;
@@ -922,6 +953,7 @@ export default function CartPage() {
                                 <option value="INT">🌍 Outro País</option>
                             </select>
                             <input
+                                id="cart-cep"
                                 type="text"
                                 placeholder={country === 'BR' ? "00000000" : "Postal Code"}
                                 maxLength={country === 'BR' ? 8 : 20}
@@ -942,18 +974,18 @@ export default function CartPage() {
                                 transition={{ duration: 0.3 }}
                                 style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}
                             >
-                                <input type="text" placeholder="Rua / Avenida" value={endereco.rua} onChange={e => setEndereco({...endereco, rua: e.target.value})} style={{ width: '100%', padding: '10px', borderRadius: '6px', border: '1px solid #444', background: '#111', color: 'white', boxSizing: 'border-box' }} />
+                                <input type="text" aria-label="Rua ou Avenida" placeholder="Rua / Avenida" value={endereco.rua} onChange={e => setEndereco({...endereco, rua: e.target.value})} style={{ width: '100%', padding: '10px', borderRadius: '6px', border: '1px solid #444', background: '#111', color: 'white', boxSizing: 'border-box' }} />
                                 <div style={{ display: 'flex', gap: '8px', width: '100%' }}>
-                                    <input type="text" placeholder="Número" value={endereco.numero} onChange={e => setEndereco({...endereco, numero: e.target.value})} style={{ width: '80px', flexShrink: 0, padding: '10px', borderRadius: '6px', border: '1px solid #444', background: '#111', color: 'white', boxSizing: 'border-box' }} required />
-                                    <input type="text" placeholder="Complemento" value={endereco.complemento} onChange={e => setEndereco({...endereco, complemento: e.target.value})} style={{ flex: 1, minWidth: 0, padding: '10px', borderRadius: '6px', border: '1px solid #444', background: '#111', color: 'white', boxSizing: 'border-box' }} />
+                                    <input type="text" aria-label="Número do endereço" placeholder="Número" value={endereco.numero} onChange={e => setEndereco({...endereco, numero: e.target.value})} style={{ width: '80px', flexShrink: 0, padding: '10px', borderRadius: '6px', border: '1px solid #444', background: '#111', color: 'white', boxSizing: 'border-box' }} required />
+                                    <input type="text" aria-label="Complemento" placeholder="Complemento" value={endereco.complemento} onChange={e => setEndereco({...endereco, complemento: e.target.value})} style={{ flex: 1, minWidth: 0, padding: '10px', borderRadius: '6px', border: '1px solid #444', background: '#111', color: 'white', boxSizing: 'border-box' }} />
                                 </div>
-                                <input type="text" placeholder="Bairro" value={endereco.bairro} onChange={e => setEndereco({...endereco, bairro: e.target.value})} style={{ width: '100%', padding: '10px', borderRadius: '6px', border: '1px solid #444', background: '#111', color: 'white', boxSizing: 'border-box' }} />
+                                <input type="text" aria-label="Bairro" placeholder="Bairro" value={endereco.bairro} onChange={e => setEndereco({...endereco, bairro: e.target.value})} style={{ width: '100%', padding: '10px', borderRadius: '6px', border: '1px solid #444', background: '#111', color: 'white', boxSizing: 'border-box' }} />
                                 <div style={{ display: 'flex', gap: '8px', width: '100%' }}>
-                                    <input type="text" placeholder="Cidade" value={endereco.cidade} onChange={e => setEndereco({...endereco, cidade: e.target.value})} style={{ flex: 1, minWidth: 0, padding: '10px', borderRadius: '6px', border: '1px solid #444', background: '#111', color: country === 'BR' && !allowManualAddress ? '#aaa' : 'white', boxSizing: 'border-box' }} readOnly={country === 'BR' && !allowManualAddress} />
-                                    <input type="text" placeholder={country === 'BR' ? "UF" : "Estado"} value={endereco.estado} onChange={e => setEndereco({...endereco, estado: e.target.value})} style={{ width: '90px', flexShrink: 0, padding: '10px', borderRadius: '6px', border: '1px solid #444', background: '#111', color: country === 'BR' && !allowManualAddress ? '#aaa' : 'white', textAlign: 'center', boxSizing: 'border-box' }} readOnly={country === 'BR' && !allowManualAddress} />
+                                    <input type="text" aria-label="Cidade" placeholder="Cidade" value={endereco.cidade} onChange={e => setEndereco({...endereco, cidade: e.target.value})} style={{ flex: 1, minWidth: 0, padding: '10px', borderRadius: '6px', border: '1px solid #444', background: '#111', color: country === 'BR' && !allowManualAddress ? '#ccc' : 'white', boxSizing: 'border-box' }} readOnly={country === 'BR' && !allowManualAddress} />
+                                    <input type="text" aria-label={country === 'BR' ? 'Estado (UF)' : 'Estado ou Província'} placeholder={country === 'BR' ? "UF" : "Estado"} value={endereco.estado} onChange={e => setEndereco({...endereco, estado: e.target.value})} style={{ width: '90px', flexShrink: 0, padding: '10px', borderRadius: '6px', border: '1px solid #444', background: '#111', color: country === 'BR' && !allowManualAddress ? '#ccc' : 'white', textAlign: 'center', boxSizing: 'border-box' }} readOnly={country === 'BR' && !allowManualAddress} />
                                 </div>
                                 
-                                <div style={{ marginTop: '15px' }}>
+                                <div role="status" aria-live="polite" style={{ marginTop: '15px' }}>
                                     {loadingShipping ? (
                                         <div style={{ color: '#aaa', fontSize: '0.9rem' }}>Calculando opções de frete...</div>
                                     ) : shippingOptions.length > 0 ? (
@@ -973,7 +1005,7 @@ export default function CartPage() {
                                                         <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
                                                             <div>
                                                                 <strong style={{ color: 'white' }}>{option.name}</strong>
-                                                                <div style={{ fontSize: '0.8rem', color: '#888' }}>Até {days} dias úteis</div>
+                                                                <div style={{ fontSize: '0.8rem', color: '#a1a1aa' }}>Até {days} dias úteis</div>
                                                                 {option.is_estimate && <div style={{ fontSize: '0.75rem', color: '#d6b36a' }}>Estimativa; confirmar no WhatsApp</div>}
                                                             </div>
                                                             <div style={{ fontWeight: 'bold', color: 'var(--cor-destaque)' }}>
@@ -993,8 +1025,9 @@ export default function CartPage() {
                     </div>
 
                     <div style={{ marginBottom: '15px' }}>
-                        <label style={{ display: 'block', marginBottom: '5px', color: '#aaa', fontSize: '0.9rem' }}>Forma de Pagamento</label>
+                        <label htmlFor="cart-payment-method" style={{ display: 'block', marginBottom: '5px', color: '#ccc', fontSize: '0.9rem' }}>Forma de Pagamento</label>
                         <select
+                            id="cart-payment-method"
                             value={paymentMethod}
                             onChange={(e) => setPaymentMethod(e.target.value)}
                             style={{ width: '100%', padding: '12px', borderRadius: '6px', border: '1px solid #555', background: '#222', color: 'white', boxSizing: 'border-box' }}
@@ -1006,8 +1039,9 @@ export default function CartPage() {
 
                     {paymentMethod === 'Cartão de Crédito' && (
                         <div style={{ marginBottom: '20px' }}>
-                            <label style={{ display: 'block', marginBottom: '5px', color: '#aaa', fontSize: '0.9rem' }}>Parcelas</label>
+                            <label htmlFor="cart-installments" style={{ display: 'block', marginBottom: '5px', color: '#ccc', fontSize: '0.9rem' }}>Parcelas</label>
                             <select
+                                id="cart-installments"
                                 value={installments}
                                 onChange={(e) => setInstallments(e.target.value)}
                                 style={{ width: '100%', padding: '12px', borderRadius: '6px', border: '1px solid #555', background: '#222', color: 'white', boxSizing: 'border-box' }}
@@ -1024,6 +1058,7 @@ export default function CartPage() {
                         <div style={{ display: 'flex', gap: '10px' }}>
                             <input
                                 type="text"
+                                aria-label="Código de cupom de desconto"
                                 placeholder="Tem um cupom?"
                                 value={couponCode}
                                 onChange={(e) => setCouponCode(e.target.value)}
@@ -1031,6 +1066,7 @@ export default function CartPage() {
                                 style={{ flex: 1, minWidth: 0, padding: '10px', borderRadius: '6px', border: '1px solid #555', background: '#222', color: 'white', boxSizing: 'border-box' }}
                             />
                             <button
+                                type="button"
                                 onClick={appliedCoupon ? () => { setAppliedCoupon(null); setCouponCode(''); setCouponMessage(null); } : handleApplyCoupon}
                                 disabled={validatingCoupon}
                                 style={{
@@ -1048,7 +1084,7 @@ export default function CartPage() {
                             </button>
                         </div>
                         {couponMessage && (
-                            <p style={{ fontSize: '0.85em', marginTop: '8px', color: couponMessage.type === 'error' ? '#ff4444' : '#00ff88' }}>
+                            <p role="status" aria-live="polite" style={{ fontSize: '0.85em', marginTop: '8px', color: couponMessage.type === 'error' ? '#ff4444' : '#00ff88' }}>
                                 {couponMessage.text}
                             </p>
                         )}
@@ -1098,7 +1134,7 @@ export default function CartPage() {
                             width: '100%',
                             padding: '18px',
                             background: '#25D366', 
-                            color: 'white',
+                            color: '#052e16',
                             border: 'none',
                             borderRadius: '6px',
                             fontSize: '1.1rem',
@@ -1113,7 +1149,7 @@ export default function CartPage() {
                         {isCheckingOut ? 'VALIDANDO PEDIDO...' : 'FINALIZAR PEDIDO NO ZAP'}
                     </motion.button>
 
-                    <div style={{ display: 'flex', justifyContent: 'space-around', marginTop: '20px', color: '#888' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-around', marginTop: '20px', color: '#a1a1aa' }}>
                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '5px', fontSize: '0.75rem' }}>
                             <ShieldCheck size={20} color="#28a745" /> <span>Compra Segura</span>
                         </div>
@@ -1121,7 +1157,7 @@ export default function CartPage() {
                             <Truck size={20} color="var(--cor-destaque)" /> <span>Envio Rápido</span>
                         </div>
                     </div>
-                    <p style={{ marginTop: '16px', fontSize: '0.78rem', color: '#777', textAlign: 'center', lineHeight: '1.4' }}>
+                    <p style={{ marginTop: '16px', fontSize: '0.78rem', color: '#a1a1aa', textAlign: 'center', lineHeight: '1.4' }}>
                         Seus dados estão protegidos pela nossa{' '}
                         <Link href="/privacidade" style={{ color: '#aaa', textDecoration: 'underline' }}>Política de Privacidade</Link>
                         . Garantia legal com direito de{' '}
@@ -1131,23 +1167,33 @@ export default function CartPage() {
             </div>
 
             {itemToDelete !== null && (
-                <div style={{
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="cart-delete-dialog-title"
+                    onClick={(e) => {
+                        if (e.target === e.currentTarget) setItemToDelete(null);
+                    }}
+                    style={{
                     position: 'fixed', top: 0, left: 0, width: '100%', height: '100%',
                     backgroundColor: 'rgba(0,0,0,0.8)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000
                 }}>
                     <div style={{
                         backgroundColor: '#222', padding: '30px', borderRadius: '10px', maxWidth: '400px', width: '90%', textAlign: 'center', border: '1px solid #444', boxSizing: 'border-box'
                     }}>
-                        <h3 style={{ marginBottom: '15px', color: 'white', fontSize: '1.5rem' }}>Remover Item?</h3>
-                        <p style={{ marginBottom: '25px', color: '#aaa' }}>Tem certeza que deseja apagar este item do carrinho?</p>
+                        <h2 id="cart-delete-dialog-title" style={{ marginBottom: '15px', color: 'white', fontSize: '1.5rem' }}>Remover Item?</h2>
+                        <p style={{ marginBottom: '25px', color: '#ccc' }}>Tem certeza que deseja apagar este item do carrinho?</p>
                         <div style={{ display: 'flex', gap: '15px', justifyContent: 'center', flexWrap: 'wrap' }}>
                             <button
+                                ref={keepItemBtnRef}
+                                type="button"
                                 onClick={() => setItemToDelete(null)}
                                 style={{ padding: '12px 25px', borderRadius: '6px', border: 'none', backgroundColor: '#444', color: 'white', cursor: 'pointer', fontWeight: 'bold' }}
                             >
                                 Manter Item
                             </button>
                             <button
+                                type="button"
                                 onClick={confirmDelete}
                                 style={{ padding: '12px 25px', borderRadius: '6px', border: 'none', backgroundColor: '#dc3545', color: 'white', cursor: 'pointer', fontWeight: 'bold' }}
                             >

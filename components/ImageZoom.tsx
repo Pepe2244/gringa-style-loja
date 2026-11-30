@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, ZoomIn } from 'lucide-react';
 import Image from 'next/image';
@@ -18,6 +18,9 @@ interface ImageZoomProps {
 export default function ImageZoom({ src, alt, imageIndex = 0, productId, isOpen, onOpenChange }: ImageZoomProps) {
     const [internalZoomed, setInternalZoomed] = useState(false);
     const isZoomed = isOpen ?? internalZoomed;
+    const triggerBtnRef = useRef<HTMLButtonElement>(null);
+    const closeBtnRef = useRef<HTMLButtonElement>(null);
+    const previousFocusRef = useRef<HTMLElement | null>(null);
 
     const setIsZoomed = useCallback((nextOpen: boolean) => {
         setInternalZoomed(nextOpen);
@@ -26,13 +29,22 @@ export default function ImageZoom({ src, alt, imageIndex = 0, productId, isOpen,
 
     useEffect(() => {
         if (!isZoomed) return;
+        previousFocusRef.current = document.activeElement as HTMLElement | null;
+        const fallbackTrigger = triggerBtnRef.current;
+        const focusTimer = window.requestAnimationFrame(() => {
+            closeBtnRef.current?.focus();
+        });
         const handleKeyDown = (e: KeyboardEvent) => {
             if (e.key === 'Escape') {
                 setIsZoomed(false);
             }
         };
         window.addEventListener('keydown', handleKeyDown);
-        return () => window.removeEventListener('keydown', handleKeyDown);
+        return () => {
+            window.cancelAnimationFrame(focusTimer);
+            window.removeEventListener('keydown', handleKeyDown);
+            (previousFocusRef.current || fallbackTrigger)?.focus();
+        };
     }, [isZoomed, setIsZoomed]);
 
     const handleZoomClick = () => {
@@ -46,12 +58,14 @@ export default function ImageZoom({ src, alt, imageIndex = 0, productId, isOpen,
         <>
             {/* Zoom Button */}
             <button
+                ref={triggerBtnRef}
+                type="button"
                 onClick={handleZoomClick}
                 style={{
                     position: 'absolute',
                     bottom: '10px',
                     right: '10px',
-                    background: 'rgba(255, 165, 0, 0.8)',
+                    background: 'rgba(255, 165, 0, 0.85)',
                     border: 'none',
                     borderRadius: '50%',
                     width: '40px',
@@ -68,19 +82,22 @@ export default function ImageZoom({ src, alt, imageIndex = 0, productId, isOpen,
                     e.currentTarget.style.transform = 'scale(1.1)';
                 }}
                 onMouseLeave={e => {
-                    e.currentTarget.style.background = 'rgba(255, 165, 0, 0.8)';
+                    e.currentTarget.style.background = 'rgba(255, 165, 0, 0.85)';
                     e.currentTarget.style.transform = 'scale(1)';
                 }}
                 aria-label="Ampliar imagem"
                 title="Clique para ampliar"
             >
-                <ZoomIn size={20} color="white" />
+                <ZoomIn size={20} color="#111" />
             </button>
 
             {/* Zoom Modal */}
             <AnimatePresence>
                 {isZoomed && (
                     <motion.div
+                        role="dialog"
+                        aria-modal="true"
+                        aria-label={`Imagem ampliada: ${alt}`}
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
                         exit={{ opacity: 0 }}
@@ -125,12 +142,14 @@ export default function ImageZoom({ src, alt, imageIndex = 0, productId, isOpen,
 
                             {/* Close Button */}
                             <button
+                                ref={closeBtnRef}
+                                type="button"
                                 onClick={() => setIsZoomed(false)}
                                 style={{
                                     position: 'absolute',
                                     top: '20px',
                                     right: '20px',
-                                    background: 'rgba(255, 165, 0, 0.8)',
+                                    background: 'rgba(255, 165, 0, 0.85)',
                                     border: 'none',
                                     borderRadius: '50%',
                                     width: '50px',
@@ -147,12 +166,12 @@ export default function ImageZoom({ src, alt, imageIndex = 0, productId, isOpen,
                                     e.currentTarget.style.transform = 'scale(1.1)';
                                 }}
                                 onMouseLeave={e => {
-                                    e.currentTarget.style.background = 'rgba(255, 165, 0, 0.8)';
+                                    e.currentTarget.style.background = 'rgba(255, 165, 0, 0.85)';
                                     e.currentTarget.style.transform = 'scale(1)';
                                 }}
                                 aria-label="Fechar zoom"
                             >
-                                <X size={24} color="white" />
+                                <X size={24} color="#111" />
                             </button>
 
                             {/* Info Text */}

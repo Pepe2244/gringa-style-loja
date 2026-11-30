@@ -448,21 +448,38 @@ export default function ProductPageContent({
                         {/* Indicador de Fotos: Dots para <= 6 fotos ou Badge para > 6 fotos */}
                         {mediaUrls.length > 1 && (
                             mediaUrls.length <= 6 ? (
-                                <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', position: 'absolute', bottom: '15px', width: '100%', zIndex: 12 }}>
+                                <div style={{ display: 'flex', justifyContent: 'center', gap: '4px', position: 'absolute', bottom: '10px', width: '100%', zIndex: 12 }}>
                                     {mediaUrls.map((_, idx) => (
-                                        <div
+                                        <button
                                             key={idx}
-                                            style={{
-                                                width: idx === currentImageIndex ? '20px' : '8px',
-                                                height: '8px',
-                                                borderRadius: '4px',
-                                                backgroundColor: idx === currentImageIndex ? 'var(--cor-destaque)' : 'rgba(255,255,255,0.5)',
-                                                transition: 'all 0.3s ease',
-                                                cursor: 'pointer',
-                                                boxShadow: '0 2px 4px rgba(0,0,0,0.8)'
-                                            }}
+                                            type="button"
                                             onClick={() => setCurrentImageIndex(idx)}
-                                        />
+                                            aria-label={`Ir para mídia ${idx + 1} de ${mediaUrls.length}`}
+                                            aria-current={idx === currentImageIndex ? 'true' : undefined}
+                                            style={{
+                                                minWidth: '24px',
+                                                minHeight: '24px',
+                                                padding: '8px 2px',
+                                                background: 'transparent',
+                                                border: 'none',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'center',
+                                                cursor: 'pointer',
+                                            }}
+                                        >
+                                            <span
+                                                style={{
+                                                    width: idx === currentImageIndex ? '20px' : '8px',
+                                                    height: '8px',
+                                                    borderRadius: '4px',
+                                                    backgroundColor: idx === currentImageIndex ? 'var(--cor-destaque)' : 'rgba(255,255,255,0.6)',
+                                                    transition: 'all 0.3s ease',
+                                                    boxShadow: '0 2px 4px rgba(0,0,0,0.8)',
+                                                    display: 'block',
+                                                }}
+                                            />
+                                        </button>
                                     ))}
                                 </div>
                             ) : (
@@ -498,13 +515,15 @@ export default function ProductPageContent({
                                     const isThumbVideo = isVideoMedia(url) || (idx === 0 && !!product.video);
                                     if (isThumbVideo) {
                                         return (
-                                            <div
+                                            <button
                                                 key={idx}
+                                                type="button"
                                                 className={`miniatura-img ${idx === currentImageIndex ? 'ativa' : ''}`}
                                                 onClick={() => setCurrentImageIndex(idx)}
                                                 style={{
                                                     width: 80,
                                                     height: 80,
+                                                    padding: 0,
                                                     backgroundColor: '#1a1a1a',
                                                     display: 'flex',
                                                     alignItems: 'center',
@@ -514,10 +533,11 @@ export default function ProductPageContent({
                                                     cursor: 'pointer',
                                                     border: idx === currentImageIndex ? '2px solid var(--cor-destaque)' : '1px solid #333'
                                                 }}
-                                                aria-label="Vídeo do produto"
+                                                aria-label="Reproduzir vídeo do produto"
+                                                aria-current={idx === currentImageIndex ? 'true' : undefined}
                                             >
                                                 <Play size={24} style={{ color: 'var(--cor-destaque)' }} />
-                                            </div>
+                                            </button>
                                         );
                                     }
 
@@ -544,24 +564,32 @@ export default function ProductPageContent({
                                                     border: '1px solid #333'
                                                 }}
                                                 aria-label={`${product?.nome || 'Equipamento'} - Foto ${idx + 1}`}
+                                                aria-current={idx === currentImageIndex ? 'true' : undefined}
                                             />
                                         );
                                     }
 
                                     const originalSrc = resolveOriginalUrl(url) || fallbackImage;
                                     return (
-                                        <Image
+                                        <button
                                             key={idx}
-                                            src={originalSrc}
+                                            type="button"
                                             className={`miniatura-img ${idx === currentImageIndex ? 'ativa' : ''}`}
                                             onClick={() => setCurrentImageIndex(idx)}
-                                            alt={`${product?.nome || 'Equipamento'} - Foto ${idx + 1}`}
-                                            loading="lazy"
-                                            width={80}
-                                            height={80}
-                                            sizes="80px"
-                                            style={{ objectFit: 'cover' }}
-                                        />
+                                            aria-label={`Ver foto ${idx + 1} de ${product?.nome || 'equipamento'}`}
+                                            aria-current={idx === currentImageIndex ? 'true' : undefined}
+                                            style={{ padding: 0, overflow: 'hidden', position: 'relative' }}
+                                        >
+                                            <Image
+                                                src={originalSrc}
+                                                alt=""
+                                                loading="lazy"
+                                                width={80}
+                                                height={80}
+                                                sizes="80px"
+                                                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                            />
+                                        </button>
                                     );
                                 })}
                             </div>
@@ -581,9 +609,9 @@ export default function ProductPageContent({
                     )}
 
                     <div className="produto-descricao-container desktop-only-description" style={{ marginTop: '24px', borderTop: '1px solid #333', paddingTop: '24px' }}>
-                        <h3 style={{ fontSize: '1.2rem', marginBottom: '12px', color: 'var(--cor-destaque)', fontFamily: 'var(--fonte-titulos)' }}>
+                        <h2 style={{ fontSize: '1.2rem', marginBottom: '12px', color: 'var(--cor-destaque)', fontFamily: 'var(--fonte-titulos)' }}>
                             Detalhes do Equipamento
-                        </h3>
+                        </h2>
 
                         <div style={{ color: '#bbb', lineHeight: '1.7', fontSize: '0.95rem' }}>
                             {product.descricao && (
@@ -606,11 +634,13 @@ export default function ProductPageContent({
                                     </p>
                                     {isLongDescription && (
                                         <button
+                                            type="button"
+                                            aria-expanded={isDescExpanded}
                                             onClick={() => setIsDescExpanded((prev) => !prev)}
                                             style={{
                                                 background: 'none',
                                                 border: 'none',
-                                                color: isDescExpanded ? '#888' : 'var(--cor-destaque)',
+                                                color: isDescExpanded ? '#a1a1aa' : 'var(--cor-destaque)',
                                                 fontWeight: 'bold',
                                                 cursor: 'pointer',
                                                 padding: isDescExpanded ? '10px 0 0' : '10px 0',
@@ -766,9 +796,9 @@ export default function ProductPageContent({
                     </div>
 
                     <div className="produto-descricao-container mobile-only-description" style={{ marginTop: '20px', borderTop: '1px solid #333', paddingTop: '20px' }}>
-                        <h3 style={{ fontSize: '1.1rem', marginBottom: '10px', color: 'var(--cor-destaque)', fontFamily: 'var(--fonte-titulos)' }}>
+                        <h2 style={{ fontSize: '1.1rem', marginBottom: '10px', color: 'var(--cor-destaque)', fontFamily: 'var(--fonte-titulos)' }}>
                             Detalhes do Equipamento
-                        </h3>
+                        </h2>
 
                         <div style={{ color: '#bbb', lineHeight: '1.6', fontSize: '0.95rem' }}>
                             {product.descricao && (
@@ -791,11 +821,13 @@ export default function ProductPageContent({
                                     </p>
                                     {isLongDescription && (
                                         <button
+                                            type="button"
+                                            aria-expanded={isDescExpanded}
                                             onClick={() => setIsDescExpanded((prev) => !prev)}
                                             style={{
                                                 background: 'none',
                                                 border: 'none',
-                                                color: isDescExpanded ? '#888' : 'var(--cor-destaque)',
+                                                color: isDescExpanded ? '#a1a1aa' : 'var(--cor-destaque)',
                                                 fontWeight: 'bold',
                                                 cursor: 'pointer',
                                                 padding: isDescExpanded ? '10px 0 0' : '10px 0',

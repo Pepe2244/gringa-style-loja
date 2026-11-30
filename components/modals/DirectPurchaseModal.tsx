@@ -478,7 +478,7 @@ export default function DirectPurchaseModal({
     const hasVariants = variants && variants.opcoes && variants.opcoes.length > 0;
 
     return (
-        <Modal isOpen={isOpen} onClose={onClose} className="modal-compra-direta">
+        <Modal isOpen={isOpen} onClose={onClose} className="modal-compra-direta" ariaLabel="Finalizar Pedido">
             <div style={{ opacity: 1, transform: 'scale(1)', transition: 'opacity 0.3s ease, transform 0.3s ease' }}>
                 <h2 className="modal-titulo">Finalizar Pedido</h2>
             <div id="modal-compra-resumo-produto">
@@ -497,7 +497,7 @@ export default function DirectPurchaseModal({
                     <div>
                         <h3>{product.nome}</h3>
                         {selectedVariant && (
-                            <p style={{ fontSize: '0.9rem', color: '#666', marginTop: '4px' }}>
+                            <p style={{ fontSize: '0.9rem', color: '#a1a1aa', marginTop: '4px' }}>
                                 {selectedVariant.tipo}: {selectedVariant.opcao}
                             </p>
                         )}
@@ -566,6 +566,7 @@ export default function DirectPurchaseModal({
                 </div>
                 <div style={{ display: 'flex', gap: '8px', marginBottom: '10px', width: '100%', minWidth: 0 }}>
                     <select
+                        aria-label="País de entrega"
                         value={country}
                         onChange={(e) => {
                             const nextCountry = e.target.value;
@@ -610,18 +611,18 @@ export default function DirectPurchaseModal({
 
                 {(country === 'BR' ? cep.length === 8 : cep.length >= 3) && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '5px' }}>
-                        <input type="text" className="input-cliente" placeholder="Rua / Avenida" value={endereco.rua} onChange={e => setEndereco({...endereco, rua: e.target.value})} />
+                        <input type="text" aria-label="Rua ou Avenida" className="input-cliente" placeholder="Rua / Avenida" value={endereco.rua} onChange={e => setEndereco({...endereco, rua: e.target.value})} />
                         <div style={{ display: 'flex', gap: '10px' }}>
-                            <input type="text" className="input-cliente" placeholder="Número" value={endereco.numero} onChange={e => setEndereco({...endereco, numero: e.target.value})} style={{ width: '80px' }} required />
-                            <input type="text" className="input-cliente" placeholder="Complemento" value={endereco.complemento} onChange={e => setEndereco({...endereco, complemento: e.target.value})} style={{ flex: 1 }} />
+                            <input type="text" aria-label="Número do endereço" className="input-cliente" placeholder="Número" value={endereco.numero} onChange={e => setEndereco({...endereco, numero: e.target.value})} style={{ width: '80px' }} required />
+                            <input type="text" aria-label="Complemento" className="input-cliente" placeholder="Complemento" value={endereco.complemento} onChange={e => setEndereco({...endereco, complemento: e.target.value})} style={{ flex: 1 }} />
                         </div>
-                        <input type="text" className="input-cliente" placeholder="Bairro" value={endereco.bairro} onChange={e => setEndereco({...endereco, bairro: e.target.value})} />
+                        <input type="text" aria-label="Bairro" className="input-cliente" placeholder="Bairro" value={endereco.bairro} onChange={e => setEndereco({...endereco, bairro: e.target.value})} />
                         <div style={{ display: 'flex', gap: '10px' }}>
-                            <input type="text" className="input-cliente" placeholder="Cidade" value={endereco.cidade} onChange={e => setEndereco({...endereco, cidade: e.target.value})} style={{ flex: 2 }} readOnly={country === 'BR' && !allowManualAddress} />
-                            <input type="text" className="input-cliente" placeholder={country === 'BR' ? "UF" : "Estado"} value={endereco.estado} onChange={e => setEndereco({...endereco, estado: e.target.value})} style={{ flex: 1 }} readOnly={country === 'BR' && !allowManualAddress} />
+                            <input type="text" aria-label="Cidade" className="input-cliente" placeholder="Cidade" value={endereco.cidade} onChange={e => setEndereco({...endereco, cidade: e.target.value})} style={{ flex: 2 }} readOnly={country === 'BR' && !allowManualAddress} />
+                            <input type="text" aria-label={country === 'BR' ? 'Estado (UF)' : 'Estado ou Província'} className="input-cliente" placeholder={country === 'BR' ? "UF" : "Estado"} value={endereco.estado} onChange={e => setEndereco({...endereco, estado: e.target.value})} style={{ flex: 1 }} readOnly={country === 'BR' && !allowManualAddress} />
                         </div>
                         
-                        <div style={{ marginTop: '10px' }}>
+                        <div role="status" aria-live="polite" style={{ marginTop: '10px' }}>
                             {loadingShipping ? (
                                 <div style={{ color: '#aaa', fontSize: '0.9rem' }}>Calculando frete...</div>
                             ) : shippingOptions.length > 0 ? (
@@ -641,7 +642,7 @@ export default function DirectPurchaseModal({
                                                 <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
                                                     <div>
                                                         <strong style={{ color: 'white', fontSize: '0.9rem' }}>{option.name}</strong>
-                                                        <div style={{ fontSize: '0.75rem', color: '#888' }}>Até {days} dias úteis</div>
+                                                        <div style={{ fontSize: '0.75rem', color: '#a1a1aa' }}>Até {days} dias úteis</div>
                                                         {option.is_estimate && <div style={{ fontSize: '0.75rem', color: '#d6b36a' }}>Estimativa; confirmar no WhatsApp</div>}
                                                     </div>
                                                     <div style={{ fontWeight: 'bold', color: 'var(--cor-destaque)', fontSize: '0.9rem' }}>
@@ -690,10 +691,10 @@ export default function DirectPurchaseModal({
                 </div>
             )}
 
-            <button className="btn btn-finalizar" onClick={handleDirectPurchase} disabled={isCheckingOut} style={{ marginTop: '20px' }}>
+            <button type="button" className="btn btn-finalizar" onClick={handleDirectPurchase} disabled={isCheckingOut} style={{ marginTop: '20px' }}>
                 {isCheckingOut ? 'Validando pedido...' : 'Confirmar Pedido no WhatsApp'}
             </button>
-            <p style={{ marginTop: '14px', fontSize: '0.78rem', color: '#777', textAlign: 'center', lineHeight: '1.4' }}>
+            <p style={{ marginTop: '14px', fontSize: '0.78rem', color: '#a1a1aa', textAlign: 'center', lineHeight: '1.4' }}>
                 Compra protegida conforme nossa{' '}
                 <Link href="/privacidade" style={{ color: '#aaa', textDecoration: 'underline' }}>Política de Privacidade</Link>
                 {' '}e garantia legal de{' '}

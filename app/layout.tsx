@@ -146,11 +146,17 @@ export default function RootLayout({
         <ToastProvider>
           <ErrorBoundary>
             <div className="flex flex-col min-h-screen">
+              <a
+                href="#main-content"
+                className="sr-only focus:not-sr-only focus:fixed focus:top-4 focus:left-4 focus:z-[10000] focus:px-4 focus:py-2.5 focus:rounded-lg focus:bg-[var(--cor-destaque)] focus:text-black focus:font-bold focus:shadow-xl"
+              >
+                Pular para o conteúdo principal
+              </a>
               <Header />
               <Suspense fallback={null}>
                 <CampaignBannerServer />
               </Suspense>
-              <main className="flex-grow">{children}</main>
+              <main id="main-content" tabIndex={-1} className="flex-grow focus:outline-none">{children}</main>
 
               <CookieConsent />
               <AnalyticsLoader />

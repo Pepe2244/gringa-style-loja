@@ -52,7 +52,7 @@ export default function SobrePage() {
                 { name: 'Gringa Style', url: '/' },
                 { name: 'Sobre', url: '/sobre' }
             ]} />
-            <main className="container" style={{ padding: '60px 15px', maxWidth: '1000px', margin: '0 auto' }}>
+            <div className="container" style={{ padding: '60px 15px', maxWidth: '1000px', margin: '0 auto' }}>
                 <h1 className="titulo-secao" style={{ textAlign: 'center', marginBottom: '20px' }}>Sobre o Grupo Gringa Style</h1>
                 <p className="subtitulo-secao" style={{ textAlign: 'center', marginBottom: '60px', color: '#ccc', fontSize: '1.2rem' }}>
                     Duas frentes que trabalham com o mesmo compromisso: equipar profissionais e apoiar operações industriais.
@@ -63,13 +63,13 @@ export default function SobrePage() {
                         <span style={{ color: 'var(--cor-destaque)', fontFamily: 'var(--fonte-titulos)', letterSpacing: '1px' }}>B2C | PARA QUEM VIVE A SOLDAGEM</span>
                         <h2 style={{ fontFamily: 'var(--fonte-titulos)', color: '#fff', fontSize: '2rem', margin: '12px 0' }}>Loja Gringa Style</h2>
                         <p style={{ color: '#ccc', lineHeight: '1.7' }}>Máscaras, acessórios e EPIs escolhidos para soldadores que exigem proteção, conforto e personalidade no trabalho.</p>
-                        <Link href="/loja" style={{ display: 'inline-block', marginTop: '18px', color: 'var(--cor-destaque)', fontWeight: 'bold' }}>Conheça a loja</Link>
+                        <Link href="/loja" style={{ display: 'inline-block', marginTop: '18px', color: 'var(--cor-destaque)', fontWeight: 'bold', textDecoration: 'underline', textUnderlineOffset: '4px' }}>Conheça a loja</Link>
                     </section>
                     <section style={{ backgroundColor: '#111', padding: '30px', borderRadius: '15px', border: '1px solid #333' }}>
                         <span style={{ color: 'var(--cor-destaque)', fontFamily: 'var(--fonte-titulos)', letterSpacing: '1px' }}>B2B | PARA OPERAÇÕES INDUSTRIAIS</span>
                         <h2 style={{ fontFamily: 'var(--fonte-titulos)', color: '#fff', fontSize: '2rem', margin: '12px 0' }}>GS Serviços Industriais</h2>
                         <p style={{ color: '#ccc', lineHeight: '1.7' }}>Soldas especiais e mecânica industrial para manutenção, recuperação de equipamentos e suporte às operações industriais.</p>
-                        <Link href="/gs-servicos-industriais" style={{ display: 'inline-block', marginTop: '18px', color: 'var(--cor-destaque)', fontWeight: 'bold' }}>Conheça os serviços</Link>
+                        <Link href="/gs-servicos-industriais" style={{ display: 'inline-block', marginTop: '18px', color: 'var(--cor-destaque)', fontWeight: 'bold', textDecoration: 'underline', textUnderlineOffset: '4px' }}>Conheça os serviços</Link>
                     </section>
                 </div>
                 
@@ -163,7 +163,7 @@ export default function SobrePage() {
                         Explore Nossos Produtos
                     </Link>
                 </div>
-            </main>
+            </div>
         </>
     );
 }

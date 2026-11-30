@@ -448,7 +448,7 @@ export default function RifaPage() {
                 </div>
 
                 {isFinished ? (
-                    <div className="aviso-esgotado" style={{ background: '#333', color: '#aaa', padding: '15px', borderRadius: '8px', fontWeight: 'bold' }}>
+                    <div className="aviso-esgotado" style={{ background: '#333', color: '#d4d4d8', padding: '15px', borderRadius: '8px', fontWeight: 'bold' }}>
                         Esta rifa já foi sorteada e encerrada. Obrigado por participar!
                     </div>
                 ) : isSoldOut ? (
@@ -457,10 +457,10 @@ export default function RifaPage() {
                     </div>
                 ) : (
                     <div className="rifa-actions-container" style={{ marginBottom: '20px' }}>
-                        <h3>Escolha seus números da sorte:</h3>
+                        <h2 style={{ fontSize: '1.17rem', marginBottom: '10px' }}>Escolha seus números da sorte:</h2>
                         <div className="rifa-controls" style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center', marginBottom: '15px' }}>
-                            <input type="number" placeholder="Buscar número..." className="input-busca-rifa" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} style={{ padding: '10px', borderRadius: '5px', border: '1px solid #444', background: '#222', color: 'white' }} />
-                            <button className="btn btn-surpresinha" onClick={handleSurpresinha} style={{ background: 'var(--cor-destaque)', color: 'black', border: 'none', padding: '10px 15px', borderRadius: '5px', fontWeight: 'bold', cursor: 'pointer' }}>
+                            <input type="number" aria-label="Buscar número da rifa" placeholder="Buscar número..." className="input-busca-rifa" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} style={{ padding: '10px', borderRadius: '5px', border: '1px solid #444', background: '#222', color: 'white' }} />
+                            <button type="button" className="btn btn-surpresinha" onClick={handleSurpresinha} style={{ background: 'var(--cor-destaque)', color: 'black', border: 'none', padding: '10px 15px', borderRadius: '5px', fontWeight: 'bold', cursor: 'pointer' }}>
                                 🎲 Surpresinha (5)
                             </button>
                         </div>
@@ -494,25 +494,41 @@ export default function RifaPage() {
                 <div className={`numeros-grid ${isSoldOut ? 'desabilitado' : ''}`}>
                     {filteredNumbers.map((i) => {
                         const numStr = String(i).padStart(totalDigitos, '0');
-                        const isOccupied = soldSet.has(i) || reservedSet.has(i);
+                        const isSold = soldSet.has(i);
+                        const isReserved = reservedSet.has(i);
+                        const isOccupied = isSold || isReserved;
                         const isSelected = selectedNumbers.includes(i);
+                        const isDisabled = isOccupied || isFinished || isSoldOut;
+                        const statusLabel = isSold
+                            ? 'vendido'
+                            : isReserved
+                                ? 'reservado'
+                                : isFinished
+                                    ? 'encerrado'
+                                    : isSelected
+                                        ? 'selecionado'
+                                        : 'disponível';
 
                         return (
-                            <div
+                            <button
                                 key={i}
+                                type="button"
+                                disabled={isDisabled}
+                                aria-pressed={!isOccupied ? isSelected : undefined}
+                                aria-label={`Número ${numStr}, ${statusLabel}`}
                                 className={`numero-rifa ${isOccupied ? 'ocupado' : ''} ${isSelected ? 'selecionado' : ''}`}
-                                onClick={() => !isOccupied && !isFinished && !isSoldOut && toggleNumber(i)}
+                                onClick={() => !isDisabled && toggleNumber(i)}
                                 style={{ opacity: isFinished ? 0.5 : 1, cursor: isFinished || isOccupied ? 'not-allowed' : 'pointer' }}
                             >
                                 {numStr}
-                            </div>
+                            </button>
                         );
                     })}
                 </div>
 
                 {!isSoldOut && !isFinished && selectedNumbers.length > 0 && (
                     <div className="resumo-selecao" style={{ display: 'block' }}>
-                        <h4>Resumo da sua Seleção</h4>
+                        <h3>Resumo da sua Seleção</h3>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', margin: '10px 0 15px' }}>
                             {selectedNumbers.slice().sort((a, b) => a - b).map(n => (
                                 <span key={n} style={{ background: 'var(--cor-destaque)', color: '#000', padding: '3px 8px', borderRadius: '4px', fontWeight: 'bold', fontSize: '0.85rem' }}>
@@ -535,6 +551,7 @@ export default function RifaPage() {
                             >
                                 <input 
                                     type="text" 
+                                    aria-label="Seu nome completo"
                                     className="input-cliente" 
                                     placeholder="Seu nome completo" 
                                     value={clientName} 
@@ -551,6 +568,7 @@ export default function RifaPage() {
                             >
                                 <input 
                                     type="tel" 
+                                    aria-label="Seu WhatsApp com DDD"
                                     className="input-cliente" 
                                     placeholder="Seu WhatsApp (DDD + Número)" 
                                     value={clientPhone} 
@@ -560,7 +578,7 @@ export default function RifaPage() {
                                     required 
                                 />
                             </motion.div>
-                            <button className="btn btn-finalizar" onClick={handleReserve} disabled={reserving}>
+                            <button type="button" className="btn btn-finalizar" onClick={handleReserve} disabled={reserving}>
                                 {reserving ? 'Reservando...' : 'Reservar e Pagar'}
                             </button>
                         </div>
