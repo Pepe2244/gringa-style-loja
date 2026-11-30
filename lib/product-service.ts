@@ -2,6 +2,11 @@ import { cache } from 'react';
 import { supabase } from '@/lib/supabase';
 import { buildStorageUrl, isLegacyDeadStorageUrl, siteConfig } from '@/lib/site-config';
 import { getCachedValue } from '@/lib/cache';
+import {
+    PUBLIC_PRODUCT_COLUMNS,
+    PUBLIC_PRODUCT_COLUMNS_LEGACY,
+    stripInternalMerchantFields,
+} from '@/lib/merchant';
 
 export function isColumnMissingError(error: any): boolean {
     return Boolean(
@@ -46,11 +51,21 @@ export async function getAllActiveProducts() {
             for (let page = 0; page < MAX_PAGES; page++) {
                 const from = page * PAGE_SIZE;
                 const to = from + PAGE_SIZE - 1;
-                const { data, error } = await supabase
+                let { data, error } = await supabase
                     .from('produtos')
-                    .select('*')
+                    .select(PUBLIC_PRODUCT_COLUMNS)
                     .order('id', { ascending: false })
                     .range(from, to);
+
+                if (error && isColumnMissingError(error)) {
+                    const fallback = await supabase
+                        .from('produtos')
+                        .select(PUBLIC_PRODUCT_COLUMNS_LEGACY)
+                        .order('id', { ascending: false })
+                        .range(from, to);
+                    data = fallback.data as any;
+                    error = fallback.error;
+                }
 
                 if (error) {
                     console.error('[ProductService] Erro ao buscar produtos:', error);
@@ -58,7 +73,7 @@ export async function getAllActiveProducts() {
                 }
 
                 if (!data || data.length === 0) break;
-                allProducts.push(...data);
+                allProducts.push(...data.map((item: any) => stripInternalMerchantFields(item)));
                 if (data.length < PAGE_SIZE) break;
             }
 
@@ -108,35 +123,55 @@ export async function getCachedRelatedProducts(product: any) {
         return await getCachedValue<any[]>(
             async () => {
                 if (product.produtos_relacionados_ids && product.produtos_relacionados_ids.length > 0) {
-                    const { data, error } = await supabase
+                    let { data, error } = await supabase
                         .from('produtos')
-                        .select('*')
+                        .select(PUBLIC_PRODUCT_COLUMNS)
                         .in('id', product.produtos_relacionados_ids)
                         .limit(4);
+                    if (error && isColumnMissingError(error)) {
+                        const fallback = await supabase
+                            .from('produtos')
+                            .select(PUBLIC_PRODUCT_COLUMNS_LEGACY)
+                            .in('id', product.produtos_relacionados_ids)
+                            .limit(4);
+                        data = fallback.data as any;
+                        error = fallback.error;
+                    }
                     if (error) {
                         console.error('[ProductService] Erro ao buscar produtos relacionados por IDs:', error);
                         throw error;
                     }
-                    return data || [];
+                    return (data || []).map((item: any) => stripInternalMerchantFields(item));
                 } else if (product.categoria_id) {
-                    const { data, error } = await supabase
+                    let { data, error } = await supabase
                         .from('produtos')
-                        .select('*')
+                        .select(PUBLIC_PRODUCT_COLUMNS)
                         .eq('categoria_id', product.categoria_id)
                         .neq('id', product.id)
                         .order('id', { ascending: false })
                         .limit(4);
+                    if (error && isColumnMissingError(error)) {
+                        const fallback = await supabase
+                            .from('produtos')
+                            .select(PUBLIC_PRODUCT_COLUMNS_LEGACY)
+                            .eq('categoria_id', product.categoria_id)
+                            .neq('id', product.id)
+                            .order('id', { ascending: false })
+                            .limit(4);
+                        data = fallback.data as any;
+                        error = fallback.error;
+                    }
                     if (error) {
                         console.error('[ProductService] Erro ao buscar produtos relacionados por categoria:', error);
                         throw error;
                     }
-                    return data || [];
+                    return (data || []).map((item: any) => stripInternalMerchantFields(item));
                 }
                 return [];
             },
             [`related-products-${product.id}`],
             ['produtos', 'relacionados'],
-            3600
+            300
         );
     } catch (error) {
         console.error(`[ProductService] Falha transitória ao carregar produtos relacionados para produto ${product.id}:`, error);
@@ -154,6 +189,27 @@ export function normalizeSlugCompare(str: string): string {
         .replace(/^-+|-+$/g, '');
 }
 
+async function selectSinglePublicProduct(column: 'slug' | 'id', value: string | number) {
+    let { data, error } = await supabase
+        .from('produtos')
+        .select(PUBLIC_PRODUCT_COLUMNS)
+        .eq(column, value)
+        .maybeSingle();
+
+    if (error && isColumnMissingError(error)) {
+        const fallback = await supabase
+            .from('produtos')
+            .select(PUBLIC_PRODUCT_COLUMNS_LEGACY)
+            .eq(column, value)
+            .maybeSingle();
+        data = fallback.data as any;
+        error = fallback.error;
+    }
+
+    if (error) throw error;
+    return data ? stripInternalMerchantFields(data) : null;
+}
+
 export const fetchProductBySlugOrId = cache(async (rawSlugOrId: string) => {
     const raw = (rawSlugOrId || '').trim();
     if (!raw) return null;
@@ -168,24 +224,13 @@ export const fetchProductBySlugOrId = cache(async (rawSlugOrId: string) => {
     return getCachedValue(
         async () => {
             // 1. Busca exata pelo slug oficial no banco
-            const { data: exactProduct, error: exactError } = await supabase
-                .from('produtos')
-                .select('*')
-                .eq('slug', decoded)
-                .maybeSingle();
-
-            if (exactError) throw exactError;
+            const exactProduct = await selectSinglePublicProduct('slug', decoded);
             if (exactProduct) return exactProduct;
 
             // 2. Busca limpando traços duplicados ou nas extremidades
             const cleanedSlug = decoded.replace(/^-+|-+$/g, '').replace(/-+/g, '-');
             if (cleanedSlug && cleanedSlug !== decoded) {
-                const { data: byClean, error: cleanError } = await supabase
-                    .from('produtos')
-                    .select('*')
-                    .eq('slug', cleanedSlug)
-                    .maybeSingle();
-                if (cleanError) throw cleanError;
+                const byClean = await selectSinglePublicProduct('slug', cleanedSlug);
                 if (byClean) return byClean;
             }
 
@@ -193,12 +238,7 @@ export const fetchProductBySlugOrId = cache(async (rawSlugOrId: string) => {
             if (/^\d+$/.test(decoded)) {
                 const numId = parseInt(decoded, 10);
                 if (Number.isSafeInteger(numId) && numId > 0) {
-                    const { data: byId, error: idError } = await supabase
-                        .from('produtos')
-                        .select('*')
-                        .eq('id', numId)
-                        .maybeSingle();
-                    if (idError) throw idError;
+                    const byId = await selectSinglePublicProduct('id', numId);
                     if (byId) return byId;
                 }
             }
@@ -221,7 +261,7 @@ export const fetchProductBySlugOrId = cache(async (rawSlugOrId: string) => {
                     return false;
                 });
 
-                if (found) return found;
+                if (found) return stripInternalMerchantFields(found);
 
                 // 5. Fallback por URL legada com prefixo de ID (ex: "23-oculos-steelflex")
                 const legacyPrefixMatch = decoded.match(/^(\d+)-(.+)$/);
@@ -229,7 +269,7 @@ export const fetchProductBySlugOrId = cache(async (rawSlugOrId: string) => {
                     const legacyId = parseInt(legacyPrefixMatch[1], 10);
                     if (Number.isSafeInteger(legacyId) && legacyId > 0) {
                         const candidate = allProducts.find((p: any) => p.id === legacyId);
-                        if (candidate) return candidate;
+                        if (candidate) return stripInternalMerchantFields(candidate);
                     }
                 }
             }
@@ -238,6 +278,6 @@ export const fetchProductBySlugOrId = cache(async (rawSlugOrId: string) => {
         },
         [`fetch-product-${decoded}`],
         ['produtos', `produto-${decoded}`],
-        3600
+        300
     );
 });

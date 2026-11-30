@@ -10,7 +10,7 @@ import { getProxiedImageUrl } from '@/utils/imageUrl';
 import { buildStorageUrl, buildWhatsAppUrl } from '@/lib/site-config';
 import { getCanonicalProductSlug } from '@/utils/slugify';
 import { trackPurchaseIntent, trackSelectItem } from '@/utils/analytics';
-import { isProntaEntrega } from '@/utils/productAvailability';
+import { resolveProductPurchaseEligibility, type MerchantProductInput } from '@/lib/merchant';
 import WishlistButton from '@/components/WishlistButton';
 
 const BLUR_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
@@ -125,7 +125,7 @@ export default function ProductCard({ product, diasNovo, onQuickView, priority =
     const shouldShowVideo = !!videoUrl && isHovered && !isMobile && !prefersReducedMotion;
     const productName = product.nome || 'Produto Sem Nome';
     const productSlug = getCanonicalProductSlug(product);
-    const prontaEntrega = isProntaEntrega(product);
+    const eligibility = resolveProductPurchaseEligibility(product as unknown as MerchantProductInput);
 
     const handleCardImageClick = () => {
         const isTouchInteraction =
@@ -166,9 +166,24 @@ export default function ProductCard({ product, diasNovo, onQuickView, priority =
             </div>
 
             <div style={{ position: 'absolute', top: '10px', right: '10px', display: 'flex', alignItems: 'center', gap: '6px', zIndex: 11 }}>
-                {!product.em_estoque ? (
+                {!eligibility.purchasable ? (
                     <span className="status-estoque fora-de-estoque" style={{ position: 'static' }}>Fora de Estoque</span>
-                ) : prontaEntrega ? (
+                ) : eligibility.isPreorder ? (
+                    <span
+                        className="status-estoque"
+                        style={{
+                            position: 'static',
+                            backgroundColor: 'rgba(15, 23, 42, 0.92)',
+                            color: '#93c5fd',
+                            border: '1px solid rgba(96, 165, 250, 0.65)',
+                            fontWeight: 800,
+                        }}
+                    >
+                        Pré-venda
+                    </span>
+                ) : eligibility.isBackorder ? (
+                    <span className="status-estoque sob-encomenda" style={{ position: 'static' }}>Sob Encomenda</span>
+                ) : eligibility.label === 'Pronta Entrega' ? (
                     <span className="status-estoque em-estoque" style={{ position: 'static' }}>Pronta Entrega</span>
                 ) : (
                     <span className="status-estoque sob-encomenda" style={{ position: 'static' }}>Sob Encomenda</span>
@@ -231,7 +246,7 @@ export default function ProductCard({ product, diasNovo, onQuickView, priority =
                 )}
 
                 <div className="produto-botoes">
-                    {!product.em_estoque ? (
+                    {!eligibility.purchasable ? (
                         <button
                             className="btn btn-avise-me"
                             onClick={() => {

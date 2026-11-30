@@ -1,6 +1,12 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import { isColumnMissingError } from '@/lib/product-service';
+import {
+  PUBLIC_PRODUCT_COLUMNS,
+  PUBLIC_PRODUCT_COLUMNS_LEGACY,
+  resolveProductPurchaseEligibility,
+  stripInternalMerchantFields,
+} from '@/lib/merchant';
 
 // Quebra o cache estático do Next.js. Garante leitura em tempo real.
 export const dynamic = 'force-dynamic';
@@ -32,49 +38,66 @@ export async function GET(request: Request) {
 
     const inStockOnly = url.searchParams.get('apenas_estoque') === 'true';
 
-    let query = supabase
-      .from('produtos')
-      .select('id, nome, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, imagens, video, em_estoque, categoria_id, created_at, descricao, tags, variants, slug, media_urls, produtos_relacionados_ids')
-      .order('created_at', { ascending: false })
-      .range(from, to);
-
-    if (inStockOnly) {
-      query = query.eq('em_estoque', true);
-    }
-
+    let numCategory: number | null = null;
     if (categoryId) {
-      const numCategory = Number(categoryId);
-      if (Number.isSafeInteger(numCategory) && numCategory > 0) {
-        query = query.eq('categoria_id', numCategory);
+      const parsedCategory = Number(categoryId);
+      if (Number.isSafeInteger(parsedCategory) && parsedCategory > 0) {
+        numCategory = parsedCategory;
       } else {
         return NextResponse.json({ error: 'Parâmetro categoria inválido.' }, { status: 400 });
       }
     }
 
+    let numEx: number | null = null;
     if (excludeId) {
-      const numEx = Number(excludeId);
-      if (Number.isSafeInteger(numEx) && numEx > 0) {
-        query = query.neq('id', numEx);
+      const parsedEx = Number(excludeId);
+      if (Number.isSafeInteger(parsedEx) && parsedEx > 0) {
+        numEx = parsedEx;
       }
+    }
+
+    let query = supabase
+      .from('produtos')
+      .select(PUBLIC_PRODUCT_COLUMNS)
+      .order('created_at', { ascending: false })
+      .range(from, to);
+
+    if (inStockOnly) {
+      query = query
+        .or('em_estoque.eq.true,availability.eq.preorder,availability.eq.backorder')
+        .or('availability.is.null,availability.neq.out_of_stock');
+    }
+
+    if (numCategory !== null) {
+      query = query.eq('categoria_id', numCategory);
+    }
+
+    if (numEx !== null) {
+      query = query.neq('id', numEx);
     }
 
     let { data, error } = await query;
     if (error && isColumnMissingError(error)) {
       let fallbackQuery = supabase
         .from('produtos')
-        .select('*')
+        .select(PUBLIC_PRODUCT_COLUMNS_LEGACY)
         .order('created_at', { ascending: false })
         .range(from, to);
       if (inStockOnly) fallbackQuery = fallbackQuery.eq('em_estoque', true);
-      if (categoryId && !Number.isNaN(Number(categoryId))) fallbackQuery = fallbackQuery.eq('categoria_id', Number(categoryId));
-      if (excludeId && !Number.isNaN(Number(excludeId))) fallbackQuery = fallbackQuery.neq('id', Number(excludeId));
+      if (numCategory !== null) fallbackQuery = fallbackQuery.eq('categoria_id', numCategory);
+      if (numEx !== null) fallbackQuery = fallbackQuery.neq('id', numEx);
       const fallback = await fallbackQuery;
       data = fallback.data as any;
       error = fallback.error;
     }
     if (error) throw error;
 
-    return NextResponse.json(data || []);
+    const sanitized = ((data as any[]) || []).map((row) => stripInternalMerchantFields(row));
+    const filtered = inStockOnly
+      ? sanitized.filter((row) => resolveProductPurchaseEligibility(row).purchasable)
+      : sanitized;
+
+    return NextResponse.json(filtered);
   } catch (error) {
     console.error('Erro em GET /api/produtos:', error);
     return NextResponse.json({ error: 'Erro ao buscar produtos.' }, { status: 500 });

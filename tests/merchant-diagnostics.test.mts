@@ -20,6 +20,7 @@ function createHealthyProduct(overrides: Partial<MerchantProductInput> = {}): Me
         imagens: ['https://cdn.example.com/oculos-1.webp'],
         brand: 'Steelflex',
         mpn: 'SF-NEON-01',
+        shipping_label: 'gringa_padrao',
         weight: 0.25,
         merchant_enabled: true,
         ...overrides,
@@ -111,11 +112,14 @@ test('quality and completeness warnings are detected accurately', () => {
         false
     );
 
-    // MISSING_BRAND, MISSING_CATEGORY, INCOMPLETE_VARIANTS, MISSING_WEIGHT
+    // MISSING_BRAND, MISSING_CATEGORY, INCOMPLETE_VARIANTS, MISSING_WEIGHT, MISSING_SHIPPING_LABEL, UNVERIFIED_IDENTIFIERS
     const multiWarningProduct = createHealthyProduct({
         id: 70,
         brand: null,
         marca: null,
+        mpn: null,
+        gtin: null,
+        identifier_exists: null,
         categoria_id: null,
         categoriaNome: null,
         categorias: null,
@@ -123,6 +127,7 @@ test('quality and completeness warnings are detected accurately', () => {
         product_type: null,
         variants: { tipo: 'Tamanho', opcoes: ['M', 'G'] },
         item_group_id: null,
+        shipping_label: null,
         weight: null,
     });
     const diagMulti = validateMerchantProduct(multiWarningProduct, { now: FIXED_NOW });
@@ -131,11 +136,18 @@ test('quality and completeness warnings are detected accurately', () => {
     assert.ok(warningCodes.has('MISSING_CATEGORY'));
     assert.ok(warningCodes.has('INCOMPLETE_VARIANTS'));
     assert.ok(warningCodes.has('MISSING_WEIGHT'));
+    assert.ok(warningCodes.has('MISSING_SHIPPING_LABEL'));
+    assert.ok(warningCodes.has('UNVERIFIED_IDENTIFIERS'));
 });
 
 test('MerchantCatalogDiagnostic returns exact summary counts across valid, warning, error and disabled items', () => {
     const validItem = createHealthyProduct({ id: 1 });
-    const warningItem = createHealthyProduct({ id: 2, brand: null, weight: null });
+    const warningItem = createHealthyProduct({
+        id: 2,
+        brand: null,
+        weight: null,
+        shipping_label: null,
+    });
     const errorItem = createHealthyProduct({ id: 3, imagens: [], media_urls: [] });
     const disabledItem = createHealthyProduct({ id: 4, merchant_enabled: false });
     const duplicateErrorItem = createHealthyProduct({ id: 1 });
@@ -155,6 +167,8 @@ test('MerchantCatalogDiagnostic returns exact summary counts across valid, warni
 
     assert.equal(catalog.issueCounts.MISSING_BRAND, 1);
     assert.equal(catalog.issueCounts.MISSING_WEIGHT, 1);
+    assert.equal(catalog.issueCounts.MISSING_SHIPPING_LABEL, 1);
+    assert.equal(catalog.issueCounts.UNVERIFIED_IDENTIFIERS, 1);
     assert.equal(catalog.issueCounts.MISSING_MAIN_IMAGE, 1);
     assert.equal(catalog.issueCounts.MERCHANT_DISABLED, 1);
     assert.equal(catalog.issueCounts.DUPLICATE_ID, 1);

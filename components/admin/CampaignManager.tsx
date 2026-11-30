@@ -89,6 +89,7 @@ export default function CampaignManager() {
     const [bulkTipo, setBulkTipo] = useState<'percentual' | 'fixo' | 'preco_fixo'>('percentual');
     const [bulkValor, setBulkValor] = useState('');
     const [buscaProduto, setBuscaProduto] = useState('');
+    const [nowMs, setNowMs] = useState<number | null>(null);
 
     const fetchCampaigns = async () => {
         const { data: config, error: configError } = await supabase.from('configuracoes_site').select('campanha_ativa_id').limit(1).maybeSingle();
@@ -121,6 +122,7 @@ export default function CampaignManager() {
     useEffect(() => {
         fetchCampaigns();
         fetchProducts();
+        setNowMs(Date.now());
     }, []);
 
     const openModal = (campaign: Campaign | null = null) => {
@@ -347,14 +349,15 @@ export default function CampaignManager() {
             return <span style={{ color: '#888', fontSize: '0.82rem' }}>Sempre ativa (sem prazo)</span>;
         }
 
-        const now = Date.now();
         const start = camp.data_inicio ? new Date(camp.data_inicio).getTime() : null;
         const end = camp.data_fim ? new Date(camp.data_fim).getTime() : null;
 
         let statusBadge = null;
-        if (start && now < start) {
+        if (nowMs === null) {
+            statusBadge = <span style={{ color: '#9ca3af', fontWeight: 'bold', fontSize: '0.72rem', background: 'rgba(156, 163, 175, 0.12)', padding: '2px 6px', borderRadius: '4px' }}>📅 Agendamento</span>;
+        } else if (start && nowMs < start) {
             statusBadge = <span style={{ color: '#60a5fa', fontWeight: 'bold', fontSize: '0.72rem', background: 'rgba(96, 165, 250, 0.12)', padding: '2px 6px', borderRadius: '4px' }}>⏳ Agendada</span>;
-        } else if (end && now > end) {
+        } else if (end && nowMs > end) {
             statusBadge = <span style={{ color: '#9ca3af', fontWeight: 'bold', fontSize: '0.72rem', background: 'rgba(156, 163, 175, 0.12)', padding: '2px 6px', borderRadius: '4px' }}>⌛ Expirada</span>;
         } else {
             statusBadge = <span style={{ color: '#00ff88', fontWeight: 'bold', fontSize: '0.72rem', background: 'rgba(0, 255, 136, 0.12)', padding: '2px 6px', borderRadius: '4px' }}>🔥 Em vigor</span>;
@@ -766,7 +769,7 @@ export default function CampaignManager() {
                                         {produtosDescontos.length === 0 ? (
                                             <div style={{ textAlign: 'center', padding: '24px 10px', color: '#777', fontSize: '0.8rem' }}>
                                                 Nenhum produto adicionado nesta campanha ainda.<br />
-                                                Use a busca acima ou clique em <strong>"+ Adicionar Todos da Loja"</strong> para configurar descontos independentes.
+                                                Use a busca acima ou clique em <strong>&quot;+ Adicionar Todos da Loja&quot;</strong> para configurar descontos independentes.
                                             </div>
                                         ) : (
                                             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', maxHeight: '250px', overflowY: 'auto', paddingRight: '4px' }}>

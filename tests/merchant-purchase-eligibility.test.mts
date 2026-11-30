@@ -1,0 +1,223 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+    resolveMerchantAvailability,
+    resolveProductPurchaseEligibility,
+    validateMerchantProduct,
+    type MerchantProductInput,
+} from '../lib/merchant.ts';
+import { buildGoogleMerchantItemXml } from '../lib/merchant-xml.ts';
+import { PRONTA_ENTREGA_TAG } from '../utils/productAvailability.ts';
+
+const FIXED_NOW = Date.parse('2026-11-15T12:00:00Z');
+const FUTURE_DATE = '2026-12-10T15:00:00.000Z';
+
+function createBaseProduct(overrides: Partial<MerchantProductInput> = {}): MerchantProductInput {
+    return {
+        id: 88,
+        nome: 'Luva de Soldador TIG Couro Premium',
+        descricao: 'Luva confeccionada em couro macio com alta sensibilidade térmica para solda TIG.',
+        preco: 149.9,
+        categoria_id: 4,
+        categoriaNome: 'Luvas de Solda',
+        em_estoque: true,
+        imagens: ['https://cdn.example.com/luva-88.webp'],
+        brand: 'Gringa Style',
+        mpn: 'GS-088',
+        shipping_label: 'gringa_padrao',
+        weight: 0.4,
+        merchant_enabled: true,
+        ...overrides,
+    };
+}
+
+test('em_estoque=true with availability=out_of_stock blocks purchase and flags inconsistentWithStock', () => {
+    const product = createBaseProduct({
+        em_estoque: true,
+        availability: 'out_of_stock',
+    });
+
+    const eligibility = resolveProductPurchaseEligibility(product);
+    assert.equal(eligibility.purchasable, false);
+    assert.equal(eligibility.availability, 'out_of_stock');
+    assert.equal(eligibility.inconsistentWithStock, true);
+    assert.equal(eligibility.isPreorder, false);
+    assert.equal(eligibility.isBackorder, false);
+    assert.equal(eligibility.label, 'Fora de Estoque');
+
+    const merchantAvail = resolveMerchantAvailability(product);
+    assert.equal(merchantAvail.availability, eligibility.availability);
+    assert.equal(merchantAvail.inconsistentWithStock, true);
+
+    const diagnostic = validateMerchantProduct(product, { now: FIXED_NOW });
+    assert.equal(diagnostic.eligibleForFeed, false);
+    assert.ok(diagnostic.errors.some((issue) => issue.code === 'INCONSISTENT_AVAILABILITY'));
+    assert.equal(buildGoogleMerchantItemXml(product, { now: FIXED_NOW }), null);
+});
+
+test('em_estoque=false with availability=preorder and valid availability_date allows purchase as preorder', () => {
+    const product = createBaseProduct({
+        em_estoque: false,
+        availability: 'preorder',
+        availability_date: FUTURE_DATE,
+    });
+
+    const eligibility = resolveProductPurchaseEligibility(product);
+    assert.equal(eligibility.purchasable, true);
+    assert.equal(eligibility.availability, 'preorder');
+    assert.equal(eligibility.availabilityDate, '2026-12-10T15:00:00Z');
+    assert.equal(eligibility.isPreorder, true);
+    assert.equal(eligibility.isBackorder, false);
+    assert.equal(eligibility.inconsistentWithStock, false);
+    assert.equal(eligibility.reason, null);
+    assert.equal(eligibility.label, 'Pré-venda');
+
+    const xml = buildGoogleMerchantItemXml(product, { now: FIXED_NOW });
+    assert.ok(xml);
+    assert.match(xml, /<g:availability>preorder<\/g:availability>/);
+    assert.match(xml, /<g:availability_date>2026-12-10T15:00:00Z<\/g:availability_date>/);
+});
+
+test('availability=preorder without valid availability_date blocks purchase and excludes XML', () => {
+    const missingDate = createBaseProduct({
+        em_estoque: false,
+        availability: 'preorder',
+        availability_date: null,
+    });
+
+    const eligibilityMissing = resolveProductPurchaseEligibility(missingDate);
+    assert.equal(eligibilityMissing.purchasable, false);
+    assert.equal(eligibilityMissing.availability, 'preorder');
+    assert.equal(eligibilityMissing.availabilityDate, null);
+    assert.equal(eligibilityMissing.isPreorder, true);
+    assert.ok(eligibilityMissing.reason);
+
+    const invalidDate = createBaseProduct({
+        em_estoque: false,
+        availability: 'preorder',
+        availability_date: 'data-invalida',
+    });
+
+    const eligibilityInvalid = resolveProductPurchaseEligibility(invalidDate);
+    assert.equal(eligibilityInvalid.purchasable, false);
+    assert.equal(eligibilityInvalid.availabilityDate, null);
+
+    const diag = validateMerchantProduct(missingDate, { now: FIXED_NOW });
+    assert.equal(diag.eligibleForFeed, false);
+    assert.ok(diag.errors.some((issue) => issue.code === 'MISSING_PREORDER_DATE'));
+    assert.equal(buildGoogleMerchantItemXml(missingDate, { now: FIXED_NOW }), null);
+});
+
+test('em_estoque=false with availability=backorder allows purchase and marks isBackorder', () => {
+    const product = createBaseProduct({
+        em_estoque: false,
+        availability: 'backorder',
+        availability_date: FUTURE_DATE,
+    });
+
+    const eligibility = resolveProductPurchaseEligibility(product);
+    assert.equal(eligibility.purchasable, true);
+    assert.equal(eligibility.availability, 'backorder');
+    assert.equal(eligibility.isBackorder, true);
+    assert.equal(eligibility.isPreorder, false);
+    assert.equal(eligibility.inconsistentWithStock, false);
+    assert.equal(eligibility.reason, null);
+    assert.equal(eligibility.label, 'Sob Encomenda');
+
+    // Also purchasable in store when availability_date is omitted
+    const withoutDate = createBaseProduct({
+        em_estoque: false,
+        availability: 'backorder',
+        availability_date: null,
+    });
+    const eligibilityWithoutDate = resolveProductPurchaseEligibility(withoutDate);
+    assert.equal(eligibilityWithoutDate.purchasable, true);
+    assert.equal(eligibilityWithoutDate.availability, 'backorder');
+    assert.equal(eligibilityWithoutDate.isBackorder, true);
+    assert.equal(eligibilityWithoutDate.inconsistentWithStock, false);
+});
+
+test('em_estoque=false with availability=in_stock blocks purchase and resolves out_of_stock with inconsistency', () => {
+    const product = createBaseProduct({
+        em_estoque: false,
+        availability: 'in_stock',
+    });
+
+    const eligibility = resolveProductPurchaseEligibility(product);
+    assert.equal(eligibility.purchasable, false);
+    assert.equal(eligibility.availability, 'out_of_stock');
+    assert.equal(eligibility.inconsistentWithStock, true);
+    assert.equal(eligibility.isPreorder, false);
+    assert.equal(eligibility.isBackorder, false);
+    assert.equal(eligibility.label, 'Fora de Estoque');
+});
+
+test('em_estoque=true with availability=null is purchasable in_stock with Pronta Entrega vs Sob Encomenda label', () => {
+    const prontaEntregaByTag = createBaseProduct({
+        em_estoque: true,
+        availability: null,
+        tags: [PRONTA_ENTREGA_TAG],
+    });
+    const resPronta = resolveProductPurchaseEligibility(prontaEntregaByTag);
+    assert.equal(resPronta.purchasable, true);
+    assert.equal(resPronta.availability, 'in_stock');
+    assert.equal(resPronta.inconsistentWithStock, false);
+    assert.equal(resPronta.label, 'Pronta Entrega');
+
+    const sobEncomenda = createBaseProduct({
+        em_estoque: true,
+        availability: null,
+        tags: ['couro'],
+        pronta_entrega: false,
+    });
+    const resSobEncomenda = resolveProductPurchaseEligibility(sobEncomenda);
+    assert.equal(resSobEncomenda.purchasable, true);
+    assert.equal(resSobEncomenda.availability, 'in_stock');
+    assert.equal(resSobEncomenda.inconsistentWithStock, false);
+    assert.equal(resSobEncomenda.label, 'Sob Encomenda');
+});
+
+test('parity between resolveProductPurchaseEligibility, resolveMerchantAvailability and XML <g:availability>', () => {
+    const eligibleCases: MerchantProductInput[] = [
+        createBaseProduct({ id: 1, em_estoque: true, availability: null }),
+        createBaseProduct({ id: 2, em_estoque: false, availability: null }),
+        createBaseProduct({
+            id: 3,
+            em_estoque: false,
+            availability: 'preorder',
+            availability_date: FUTURE_DATE,
+        }),
+        createBaseProduct({
+            id: 4,
+            em_estoque: false,
+            availability: 'backorder',
+            availability_date: FUTURE_DATE,
+        }),
+    ];
+
+    for (const product of eligibleCases) {
+        const eligibility = resolveProductPurchaseEligibility(product);
+        const merchantAvail = resolveMerchantAvailability(product);
+        const xml = buildGoogleMerchantItemXml(product, { now: FIXED_NOW });
+
+        assert.equal(merchantAvail.availability, eligibility.availability);
+        assert.equal(merchantAvail.availabilityDate, eligibility.availabilityDate);
+        assert.equal(merchantAvail.inconsistentWithStock, eligibility.inconsistentWithStock);
+        assert.ok(xml, `Expected XML for product ${product.id}`);
+        assert.match(xml, new RegExp(`<g:availability>${eligibility.availability}</g:availability>`));
+    }
+
+    const blockedCases: MerchantProductInput[] = [
+        createBaseProduct({ id: 5, em_estoque: true, availability: 'out_of_stock' }),
+        createBaseProduct({ id: 6, em_estoque: false, availability: 'in_stock' }),
+        createBaseProduct({ id: 7, em_estoque: false, availability: 'preorder', availability_date: null }),
+    ];
+
+    for (const product of blockedCases) {
+        const eligibility = resolveProductPurchaseEligibility(product);
+        const merchantAvail = resolveMerchantAvailability(product);
+        assert.equal(merchantAvail.availability, eligibility.availability);
+        assert.equal(merchantAvail.inconsistentWithStock, eligibility.inconsistentWithStock);
+        assert.equal(buildGoogleMerchantItemXml(product, { now: FIXED_NOW }), null);
+    }
+});

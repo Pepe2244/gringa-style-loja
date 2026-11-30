@@ -210,6 +210,7 @@ export interface ProductMerchantTabProps {
     draftProduct: MerchantProductInput;
     mediaOptions: string[];
     categoryName?: string | null;
+    missingMigration?: boolean;
 }
 
 export default function ProductMerchantTab({
@@ -219,6 +220,7 @@ export default function ProductMerchantTab({
     draftProduct,
     mediaOptions,
     categoryName,
+    missingMigration = false,
 }: ProductMerchantTabProps) {
     const diagnostic = useMemo(() => validateMerchantProduct(draftProduct), [draftProduct]);
     const taxonomy = useMemo(
@@ -298,6 +300,29 @@ export default function ProductMerchantTab({
         margin: 0,
     };
 
+    const migrationBanner = missingMigration ? (
+        <div
+            style={{
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '10px',
+                padding: '12px 14px',
+                borderRadius: '10px',
+                background: 'rgba(248, 113, 113, 0.12)',
+                border: '1px solid rgba(248, 113, 113, 0.45)',
+                color: '#fca5a5',
+                fontSize: '0.84rem',
+                lineHeight: 1.45,
+            }}
+        >
+            <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: '2px', color: '#f87171' }} />
+            <div>
+                <strong style={{ color: '#f87171' }}>Migração SQL pendente no Supabase:</strong>{' '}
+                aplique <code>20261130000000_merchant_2_0_commercial_fields.sql</code> antes de salvar atributos comerciais do Merchant 2.0 ou datas promocionais.
+            </div>
+        </div>
+    ) : null;
+
     if (mode === 'previa') {
         const { resolved } = diagnostic;
         const previewImage = resolved.imageLink ? getProxiedImageUrl(resolved.imageLink) : '';
@@ -306,6 +331,7 @@ export default function ProductMerchantTab({
 
         return (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                {migrationBanner}
                 <div style={sectionStyle}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
                         <h4 style={sectionHeaderStyle}>
@@ -435,10 +461,35 @@ export default function ProductMerchantTab({
                                         color: '#d1d5db',
                                     }}
                                 >
-                                    {resolved.shippingLabel
-                                        ? `Rótulo de frete: ${resolved.shippingLabel}`
-                                        : `Frete est. PAC: R$ ${resolved.estimatedShippingPrice.toFixed(2)}`}
+                                    Política logística do Merchant Center
                                 </span>
+                                {resolved.shippingLabel ? (
+                                    <span
+                                        style={{
+                                            fontSize: '0.76rem',
+                                            padding: '3px 8px',
+                                            borderRadius: '6px',
+                                            background: 'rgba(74, 222, 128, 0.1)',
+                                            border: '1px solid rgba(74, 222, 128, 0.3)',
+                                            color: '#4ade80',
+                                        }}
+                                    >
+                                        shipping_label: {resolved.shippingLabel}
+                                    </span>
+                                ) : (
+                                    <span
+                                        style={{
+                                            fontSize: '0.76rem',
+                                            padding: '3px 8px',
+                                            borderRadius: '6px',
+                                            background: 'rgba(251, 191, 36, 0.1)',
+                                            border: '1px solid rgba(251, 191, 36, 0.35)',
+                                            color: '#fbbf24',
+                                        }}
+                                    >
+                                        Associe um shipping_label
+                                    </span>
+                                )}
                             </div>
 
                             <div style={{ fontSize: '0.76rem', color: '#888', marginTop: '2px' }}>
@@ -603,6 +654,7 @@ export default function ProductMerchantTab({
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            {migrationBanner}
             {/* 1. Publicação comercial */}
             <div style={sectionStyle}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
@@ -705,10 +757,13 @@ export default function ProductMerchantTab({
                                 onChange({ identifier_exists: e.target.value as MerchantFormState['identifier_exists'] })
                             }
                         >
-                            <option value="auto">Automático (detectar por GTIN / Marca+MPN)</option>
+                            <option value="auto">Automático (omitir se marca/MPN/GTIN não confirmados)</option>
                             <option value="yes">Sim (yes)</option>
                             <option value="no">Não (no — sem GTIN/MPN)</option>
                         </select>
+                        <small style={{ color: '#9ca3af', fontSize: '0.74rem', marginTop: '4px', display: 'block' }}>
+                            No modo automático, o XML omite &lt;g:identifier_exists&gt; quando marca, MPN ou GTIN não estão verificados em vez de declarar &quot;no&quot; prematuramente.
+                        </small>
                     </div>
 
                     <div className="form-campo" style={{ marginBottom: 0 }}>
@@ -948,6 +1003,9 @@ export default function ProductMerchantTab({
                             onChange={(e) => onChange({ shipping_label: e.target.value })}
                             placeholder="Ex: frete-padrao"
                         />
+                        <small style={{ color: '#9ca3af', fontSize: '0.74rem', marginTop: '4px', display: 'block' }}>
+                            As tarifas e prazos reais de frete são gerenciados nas políticas de envio do Google Merchant Center (nenhum preço ou trânsito fictício é emitido no XML).
+                        </small>
                     </div>
                 </div>
             </div>
@@ -1047,6 +1105,9 @@ export default function ProductMerchantTab({
                                 onChange={(e) => onChange({ item_group_id: e.target.value })}
                                 placeholder="Ex: GRP-MASCARA-01"
                             />
+                            <small style={{ color: '#9ca3af', fontSize: '0.74rem', marginTop: '4px', display: 'block' }}>
+                                A expansão automática de variantes está desativada (expandVariants: false) para proteger os IDs de produto existentes até haver suporte a SKU, URL, preço e GTIN por variante.
+                            </small>
                         </div>
                     </div>
 

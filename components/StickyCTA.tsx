@@ -3,10 +3,12 @@
 import { useState, useEffect } from 'react';
 import { Product } from '@/types';
 import { isProductPromoActive } from '@/lib/checkout-pricing';
+import { resolveProductPurchaseEligibility, type MerchantProductInput } from '@/lib/merchant';
 
 export default function StickyCTA({ product, isPromo }: { product: Product; isPromo?: boolean }) {
     const [isVisible, setIsVisible] = useState(false);
     const [nowMs, setNowMs] = useState<number | null>(null);
+    const eligibility = resolveProductPurchaseEligibility(product as unknown as MerchantProductInput);
 
     useEffect(() => {
         setNowMs(Date.now());
@@ -35,9 +37,9 @@ export default function StickyCTA({ product, isPromo }: { product: Product; isPr
 
         observer.observe(buyButton);
         return () => observer.disconnect();
-    }, [product.id, product.em_estoque]);
+    }, [product.id, eligibility.purchasable]);
 
-    if (!isVisible || !product.em_estoque) return null;
+    if (!isVisible || !eligibility.purchasable) return null;
 
     const hasPromo = isPromo !== undefined
         ? isPromo

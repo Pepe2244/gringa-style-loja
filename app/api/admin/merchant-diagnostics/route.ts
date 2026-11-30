@@ -1,14 +1,8 @@
 import { NextResponse } from 'next/server';
+import { getMerchantDiagnosticsData } from '@/app/actions/admin-data';
 import { isAdminAuthenticated } from '@/lib/admin-auth';
-import { getActiveCampaign } from '@/lib/campaign-service';
-import { validateMerchantCatalog, type MerchantProductInput } from '@/lib/merchant';
-import { siteConfig } from '@/lib/site-config';
-import { createSupabaseAdminClient } from '@/lib/supabase-admin';
 
 export const dynamic = 'force-dynamic';
-
-const PAGE_SIZE = 1000;
-const MAX_PAGES = 20;
 
 export async function GET() {
     if (!(await isAdminAuthenticated())) {
@@ -16,37 +10,12 @@ export async function GET() {
     }
 
     try {
-        const client = createSupabaseAdminClient();
-        const fetchAllProducts = async (): Promise<MerchantProductInput[]> => {
-            const produtos: MerchantProductInput[] = [];
-            for (let page = 0; page < MAX_PAGES; page++) {
-                const from = page * PAGE_SIZE;
-                const to = from + PAGE_SIZE - 1;
-                const { data, error } = await client
-                    .from('produtos')
-                    .select('*, categorias ( nome )')
-                    .order('id', { ascending: true })
-                    .range(from, to);
+        const result = await getMerchantDiagnosticsData();
+        if (!result.success) {
+            throw new Error(result.error || 'Erro ao gerar diagnóstico Merchant.');
+        }
 
-                if (error) throw error;
-                if (!data || data.length === 0) break;
-                produtos.push(...(data as MerchantProductInput[]));
-                if (data.length < PAGE_SIZE) break;
-            }
-            return produtos;
-        };
-
-        const [produtos, activeCampaign] = await Promise.all([
-            fetchAllProducts(),
-            getActiveCampaign(),
-        ]);
-
-        const diagnostic = validateMerchantCatalog(produtos, {
-            siteUrl: siteConfig.appUrl,
-            activeCampaign,
-        });
-
-        return NextResponse.json(diagnostic, {
+        return NextResponse.json(result.data, {
             headers: { 'Cache-Control': 'no-store' },
         });
     } catch (error) {

@@ -9,7 +9,7 @@ import {
 } from './checkout-pricing.ts';
 import { buildSalePriceEffectiveDate } from './feed-pricing.ts';
 import { buildStorageUrl, isLegacyDeadStorageUrl, siteConfig } from './site-config.ts';
-import { estimateItemWeightKg, getNationalFallback } from './shipping-rates.ts';
+import { estimateItemWeightKg } from './shipping-rates.ts';
 
 export const MERCHANT_CONDITIONS = ['new', 'refurbished', 'used'] as const;
 export type MerchantCondition = (typeof MERCHANT_CONDITIONS)[number];
@@ -57,6 +57,38 @@ export const MERCHANT_COLUMNS = [
 ] as const;
 
 export type MerchantColumn = (typeof MERCHANT_COLUMNS)[number];
+
+export const INTERNAL_MERCHANT_ONLY_COLUMNS = [
+    'merchant_title',
+    'merchant_description',
+    'merchant_enabled',
+    'shipping_label',
+    'custom_label_0',
+    'custom_label_1',
+    'custom_label_2',
+    'custom_label_3',
+    'custom_label_4',
+] as const;
+
+export const PUBLIC_PRODUCT_COLUMNS =
+    'id, created_at, updated_at, nome, slug, descricao, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, categoria_id, tags, em_estoque, imagens, media_urls, video, variants, produtos_relacionados_ids, brand, gtin, mpn, identifier_exists, condition, manufacturer, google_product_category, product_type, merchant_image_url, availability, availability_date, min_handling_time, max_handling_time, color, size, gender, age_group, material, pattern, item_group_id, weight';
+
+export const PUBLIC_PRODUCT_COLUMNS_LEGACY =
+    'id, created_at, nome, slug, descricao, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, categoria_id, tags, em_estoque, imagens, media_urls, video, variants, produtos_relacionados_ids';
+
+/**
+ * Remove campos internos exclusivos do Google Merchant antes de serializar respostas públicas da loja.
+ */
+export function stripInternalMerchantFields<T extends Record<string, any>>(product: T): T {
+    if (!product || typeof product !== 'object') {
+        return product;
+    }
+    const sanitized: Record<string, any> = { ...product };
+    for (const column of INTERNAL_MERCHANT_ONLY_COLUMNS) {
+        delete sanitized[column];
+    }
+    return sanitized as T;
+}
 
 export interface MerchantProductVariantInput {
     tipo?: string | null;
@@ -131,6 +163,7 @@ export type MerchantIssueCode =
     | 'INVALID_HANDLING_TIME'
     | 'INVALID_GTIN'
     | 'INCONSISTENT_IDENTIFIERS'
+    | 'UNVERIFIED_IDENTIFIERS'
     | 'INCONSISTENT_AVAILABILITY'
     | 'INVALID_MERCHANT_IMAGE_URL'
     | 'TITLE_TOO_LONG'
@@ -142,6 +175,7 @@ export type MerchantIssueCode =
     | 'INCOMPLETE_VARIANTS'
     | 'PIX_PRICE_DIFFERS_FROM_FEED'
     | 'MISSING_WEIGHT'
+    | 'MISSING_SHIPPING_LABEL'
     | 'MERCHANT_DISABLED';
 
 export interface MerchantDiagnosticIssue {
@@ -176,6 +210,17 @@ export interface ResolvedMerchantAvailability {
     inconsistentWithStock: boolean;
 }
 
+export interface ProductPurchaseEligibility {
+    availability: MerchantAvailability;
+    availabilityDate: string | null;
+    purchasable: boolean;
+    inconsistentWithStock: boolean;
+    reason: string | null;
+    isPreorder: boolean;
+    isBackorder: boolean;
+    label: string;
+}
+
 export interface ResolvedMerchantIdentifiers {
     brand: string | null;
     manufacturer: string | null;
@@ -183,7 +228,7 @@ export interface ResolvedMerchantIdentifiers {
     rawGtin: string | null;
     hasInvalidGtin: boolean;
     mpn: string | null;
-    identifierExists: 'yes' | 'no';
+    identifierExists: 'yes' | 'no' | null;
     inconsistentIdentifiers: boolean;
 }
 
@@ -197,7 +242,7 @@ export interface ResolvedMerchantShipping {
     shippingLabel: string | null;
     shippingWeightKg: number | null;
     effectiveWeightKg: number;
-    estimatedShippingPrice: number;
+    usesMerchantShippingPolicy: true;
 }
 
 export interface ResolvedMerchantOffer {
@@ -236,7 +281,7 @@ export interface ResolvedMerchantOffer {
     rawGtin: string | null;
     hasInvalidGtin: boolean;
     mpn: string | null;
-    identifierExists: 'yes' | 'no';
+    identifierExists: 'yes' | 'no' | null;
     inconsistentIdentifiers: boolean;
     minHandlingTime: number;
     maxHandlingTime: number;
@@ -244,7 +289,7 @@ export interface ResolvedMerchantOffer {
     shippingLabel: string | null;
     shippingWeightKg: number | null;
     effectiveWeightKg: number;
-    estimatedShippingPrice: number;
+    usesMerchantShippingPolicy: true;
     color: string | null;
     size: string | null;
     gender: MerchantGender | null;
@@ -554,20 +599,13 @@ export function resolveMerchantPricing(
 }
 
 /**
- * Resolve disponibilidade Merchant 2.0 respeitando em_estoque = false e validando availability_date em UTC.
+ * Fonte única de verdade para disponibilidade Merchant 2.0 e elegibilidade de compra na loja/checkout.
  */
-export function resolveMerchantAvailability(product: MerchantProductInput): ResolvedMerchantAvailability {
+export function resolveProductPurchaseEligibility(product: MerchantProductInput): ProductPurchaseEligibility {
     const rawAvailability = typeof product.availability === 'string' ? product.availability.trim().toLowerCase() : '';
     const parsedAvailability = (MERCHANT_AVAILABILITIES as readonly string[]).includes(rawAvailability)
         ? (rawAvailability as MerchantAvailability)
         : null;
-
-    const inconsistentWithStock = Boolean(
-        product.em_estoque === false && parsedAvailability && parsedAvailability !== 'out_of_stock'
-    );
-
-    const availability: MerchantAvailability =
-        product.em_estoque === false ? 'out_of_stock' : (parsedAvailability ?? 'in_stock');
 
     let availabilityDate: string | null = null;
     if (product.availability_date && typeof product.availability_date === 'string') {
@@ -577,6 +615,100 @@ export function resolveMerchantAvailability(product: MerchantProductInput): Reso
         }
     }
 
+    if (parsedAvailability === 'out_of_stock') {
+        return {
+            availability: 'out_of_stock',
+            availabilityDate,
+            purchasable: false,
+            inconsistentWithStock: product.em_estoque === true,
+            reason: 'Produto indisponível no momento.',
+            isPreorder: false,
+            isBackorder: false,
+            label: 'Fora de Estoque',
+        };
+    }
+
+    if (parsedAvailability === 'preorder') {
+        if (availabilityDate) {
+            return {
+                availability: 'preorder',
+                availabilityDate,
+                purchasable: true,
+                inconsistentWithStock: false,
+                reason: null,
+                isPreorder: true,
+                isBackorder: false,
+                label: 'Pré-venda',
+            };
+        }
+        return {
+            availability: 'preorder',
+            availabilityDate: null,
+            purchasable: false,
+            inconsistentWithStock: false,
+            reason: 'Pré-venda aguardando definição de data de disponibilidade.',
+            isPreorder: true,
+            isBackorder: false,
+            label: 'Pré-venda',
+        };
+    }
+
+    if (parsedAvailability === 'backorder') {
+        return {
+            availability: 'backorder',
+            availabilityDate,
+            purchasable: true,
+            inconsistentWithStock: false,
+            reason: null,
+            isPreorder: false,
+            isBackorder: true,
+            label: 'Sob Encomenda',
+        };
+    }
+
+    if (parsedAvailability === 'in_stock' && product.em_estoque === false) {
+        return {
+            availability: 'out_of_stock',
+            availabilityDate,
+            purchasable: false,
+            inconsistentWithStock: true,
+            reason: 'Produto fora de estoque.',
+            isPreorder: false,
+            isBackorder: false,
+            label: 'Fora de Estoque',
+        };
+    }
+
+    if (parsedAvailability === null && product.em_estoque === false) {
+        return {
+            availability: 'out_of_stock',
+            availabilityDate,
+            purchasable: false,
+            inconsistentWithStock: false,
+            reason: 'Produto fora de estoque.',
+            isPreorder: false,
+            isBackorder: false,
+            label: 'Fora de Estoque',
+        };
+    }
+
+    return {
+        availability: 'in_stock',
+        availabilityDate,
+        purchasable: true,
+        inconsistentWithStock: false,
+        reason: null,
+        isPreorder: false,
+        isBackorder: false,
+        label: isProntaEntrega(product) ? 'Pronta Entrega' : 'Sob Encomenda',
+    };
+}
+
+/**
+ * Resolve disponibilidade Merchant 2.0 delegando à fonte única de elegibilidade de compra.
+ */
+export function resolveMerchantAvailability(product: MerchantProductInput): ResolvedMerchantAvailability {
+    const { availability, availabilityDate, inconsistentWithStock } = resolveProductPurchaseEligibility(product);
     return {
         availability,
         availabilityDate,
@@ -627,13 +759,13 @@ export function resolveMerchantIdentifiers(product: MerchantProductInput): Resol
         (product.identifier_exists === false && (hasGtinInput || Boolean(mpn))) ||
         (product.identifier_exists === true && !validGtin && !hasBrandAndMpn);
 
-    let identifierExists: 'yes' | 'no';
+    let identifierExists: 'yes' | 'no' | null;
     if (product.identifier_exists === false) {
         identifierExists = 'no';
     } else if (product.identifier_exists === true) {
         identifierExists = 'yes';
     } else {
-        identifierExists = validGtin || hasBrandAndMpn ? 'yes' : 'no';
+        identifierExists = validGtin || hasBrandAndMpn ? 'yes' : null;
     }
 
     return {
@@ -708,7 +840,7 @@ export function resolveMerchantHandlingTime(product: MerchantProductInput): Reso
 }
 
 /**
- * Resolve peso, shipping_label e frete estimado coerente com o checkout nacional.
+ * Resolve peso e shipping_label para vincular às políticas reais de frete no Google Merchant Center.
  */
 export function resolveMerchantShipping(product: MerchantProductInput): ResolvedMerchantShipping {
     const shippingLabel = cleanMerchantText(product.shipping_label) || null;
@@ -721,16 +853,12 @@ export function resolveMerchantShipping(product: MerchantProductInput): Resolved
         Number.isFinite(parsedWeight) && parsedWeight > 0 ? Number(parsedWeight.toFixed(3)) : null;
 
     const effectiveWeightKg = shippingWeightKg ?? estimateItemWeightKg(product.nome || '');
-    const nationalQuote = getNationalFallback('', effectiveWeightKg)[0];
-    const parsedPrice = nationalQuote ? Number(String(nationalQuote.price).replace(',', '.')) : NaN;
-    const estimatedShippingPrice =
-        Number.isFinite(parsedPrice) && parsedPrice >= 0 ? roundCurrency(parsedPrice) : 32.9;
 
     return {
         shippingLabel,
         shippingWeightKg,
         effectiveWeightKg,
-        estimatedShippingPrice,
+        usesMerchantShippingPolicy: true,
     };
 }
 
@@ -833,7 +961,7 @@ export function resolveMerchantOffer(
         shippingLabel: shipping.shippingLabel,
         shippingWeightKg: shipping.shippingWeightKg,
         effectiveWeightKg: shipping.effectiveWeightKg,
-        estimatedShippingPrice: shipping.estimatedShippingPrice,
+        usesMerchantShippingPolicy: shipping.usesMerchantShippingPolicy,
         color,
         size,
         gender,
@@ -970,7 +1098,7 @@ export function validateMerchantProduct(
             code: 'INCONSISTENT_AVAILABILITY',
             severity: 'error',
             field: 'availability',
-            message: 'availability diverge de em_estoque=false (produtos fora de estoque devem ser out_of_stock).',
+            message: 'availability diverge do campo em_estoque (in_stock com em_estoque=false ou out_of_stock com em_estoque=true).',
         });
     }
 
@@ -1065,6 +1193,26 @@ export function validateMerchantProduct(
             severity: 'warning',
             field: 'weight',
             message: 'Peso real (weight) não informado; usando estimativa automática por nome do produto.',
+        });
+    }
+
+    if (!resolved.shippingLabel) {
+        issues.push({
+            code: 'MISSING_SHIPPING_LABEL',
+            severity: 'warning',
+            field: 'shipping_label',
+            message:
+                'shipping_label não informado; associe um rótulo para vincular o produto às políticas reais de frete do Merchant Center em vez de estimativas genéricas.',
+        });
+    }
+
+    if (resolved.identifierExists === null) {
+        issues.push({
+            code: 'UNVERIFIED_IDENTIFIERS',
+            severity: 'warning',
+            field: 'identifier_exists',
+            message:
+                'Identificadores comerciais pendentes de confirmação (defina Marca+MPN, GTIN ou marque explicitamente que o item não possui identificadores).',
         });
     }
 

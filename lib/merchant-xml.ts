@@ -58,6 +58,7 @@ function renderSingleItemXml(
         itemTitle: string;
         color?: string | null;
         size?: string | null;
+        isExpandedVariant?: boolean;
     }
 ): string {
     const { resolved } = diagnostic;
@@ -116,7 +117,7 @@ function renderSingleItemXml(
         lines.push(`            <g:brand>${escapeXml(resolved.brand)}</g:brand>`);
     }
 
-    if (resolved.identifierExists === 'yes') {
+    if (!overrides.isExpandedVariant && resolved.identifierExists === 'yes') {
         if (resolved.gtin) {
             lines.push(`            <g:gtin>${escapeXml(resolved.gtin)}</g:gtin>`);
         }
@@ -125,8 +126,14 @@ function renderSingleItemXml(
         }
     }
 
+    if (
+        resolved.identifierExists !== null &&
+        !(overrides.isExpandedVariant && resolved.identifierExists === 'yes')
+    ) {
+        lines.push(`            <g:identifier_exists>${resolved.identifierExists}</g:identifier_exists>`);
+    }
+
     lines.push(
-        `            <g:identifier_exists>${resolved.identifierExists}</g:identifier_exists>`,
         `            <g:min_handling_time>${resolved.minHandlingTime}</g:min_handling_time>`,
         `            <g:max_handling_time>${resolved.maxHandlingTime}</g:max_handling_time>`
     );
@@ -137,16 +144,6 @@ function renderSingleItemXml(
 
     if (resolved.shippingLabel) {
         lines.push(`            <g:shipping_label>${escapeXml(resolved.shippingLabel)}</g:shipping_label>`);
-    } else {
-        lines.push(
-            '            <g:shipping>',
-            '                <g:country>BR</g:country>',
-            '                <g:service>Correios PAC</g:service>',
-            `                <g:price>${resolved.estimatedShippingPrice.toFixed(2)} BRL</g:price>`,
-            '                <g:min_transit_time>3</g:min_transit_time>',
-            '                <g:max_transit_time>8</g:max_transit_time>',
-            '            </g:shipping>'
-        );
     }
 
     const itemColor = overrides.color ?? resolved.color;
@@ -183,7 +180,8 @@ function renderSingleItemXml(
 
 function buildItemsFromDiagnostic(
     diagnostic: MerchantProductDiagnostic,
-    product: MerchantProductInput
+    product: MerchantProductInput,
+    expandVariants = false
 ): { xml: string; count: number } | null {
     if (!diagnostic.eligibleForFeed) return null;
 
@@ -192,7 +190,7 @@ function buildItemsFromDiagnostic(
         ? product.variants.opcoes.map((opt) => cleanMerchantText(String(opt ?? ''))).filter(Boolean)
         : [];
 
-    if (resolved.itemGroupId && rawOptions.length > 1) {
+    if (expandVariants && resolved.itemGroupId && rawOptions.length > 1) {
         const variantType = cleanMerchantText(product.variants?.tipo).toLowerCase();
         const isSizeType = ['tamanho', 'size', 'numeracao', 'numeração'].includes(variantType);
         const isColorType = ['cor', 'color'].includes(variantType);
@@ -217,6 +215,7 @@ function buildItemsFromDiagnostic(
                     itemTitle,
                     color: isColorType ? option : resolved.color,
                     size: isSizeType ? option : resolved.size,
+                    isExpandedVariant: true,
                 })
             );
         });
@@ -241,10 +240,10 @@ function buildItemsFromDiagnostic(
  */
 export function buildGoogleMerchantItemXml(
     product: MerchantProductInput,
-    options?: Omit<MerchantValidationOptions, 'duplicateId'>
+    options?: Omit<MerchantValidationOptions, 'duplicateId'> & { expandVariants?: boolean }
 ): string | null {
     const diagnostic = validateMerchantProduct(product, options);
-    const rendered = buildItemsFromDiagnostic(diagnostic, product);
+    const rendered = buildItemsFromDiagnostic(diagnostic, product, options?.expandVariants === true);
     return rendered ? rendered.xml : null;
 }
 
@@ -263,9 +262,11 @@ export function buildGoogleMerchantFeedXml(
         siteUrl?: string;
         activeCampaign?: ActiveCampaignForPricing | null;
         now?: number;
+        expandVariants?: boolean;
     }
 ): MerchantFeedXmlResult {
     const siteUrl = (options?.siteUrl || siteConfig.appUrl).trim().replace(/\/+$/, '');
+    const expandVariants = options?.expandVariants === true;
     const diagnostic = validateMerchantCatalog(products, {
         siteUrl,
         activeCampaign: options?.activeCampaign,
@@ -276,7 +277,7 @@ export function buildGoogleMerchantFeedXml(
     let itemCount = 0;
 
     diagnostic.items.forEach((itemDiagnostic, index) => {
-        const rendered = buildItemsFromDiagnostic(itemDiagnostic, products[index]);
+        const rendered = buildItemsFromDiagnostic(itemDiagnostic, products[index], expandVariants);
         if (rendered) {
             itemChunks.push(rendered.xml);
             itemCount += rendered.count;

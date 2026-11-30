@@ -6,6 +6,14 @@ import Image from 'next/image';
 import { supabase } from '@/lib/supabase';
 import { Product, CartItem } from '@/types';
 import { isProductPromoActive } from '@/lib/checkout-pricing';
+import {
+    PUBLIC_PRODUCT_COLUMNS,
+    PUBLIC_PRODUCT_COLUMNS_LEGACY,
+    resolveProductPurchaseEligibility,
+    stripInternalMerchantFields,
+    type MerchantProductInput,
+} from '@/lib/merchant';
+import { isColumnMissingError } from '@/lib/product-service';
 import { Trash2, ShoppingCart, ShieldCheck, Truck } from 'lucide-react';
 import { useToast } from '@/context/ToastContext';
 import { useCartStore, CartState } from '@/store/useCartStore';
@@ -31,6 +39,12 @@ const parseShippingPrice = (option: ShippingOption | null | undefined): number |
     if (!option) return null;
     const parsed = parseFloat(String(option.custom_price ?? option.price));
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+};
+
+const formatAvailabilityDate = (isoDate: string): string => {
+    const parsed = new Date(isoDate);
+    if (Number.isNaN(parsed.getTime())) return isoDate;
+    return parsed.toLocaleDateString('pt-BR', { timeZone: 'UTC' });
 };
 
 export default function CartPage() {
@@ -109,17 +123,29 @@ export default function CartPage() {
             try {
                 if (items.length > 0) {
                     const productIds = items.map((item) => item.produto_id);
-                    const { data, error } = await supabase
+                    let { data, error } = await supabase
                         .from('produtos')
-                        .select('*')
+                        .select(PUBLIC_PRODUCT_COLUMNS)
                         .in('id', productIds);
+
+                    if (error && isColumnMissingError(error)) {
+                        const fallback = await supabase
+                            .from('produtos')
+                            .select(PUBLIC_PRODUCT_COLUMNS_LEGACY)
+                            .in('id', productIds);
+                        data = fallback.data as any;
+                        error = fallback.error;
+                    }
 
                     if (error) {
                         console.error('Erro ao carregar produtos do carrinho:', error);
                         showToast('Erro ao carregar produtos do carrinho.', 'error');
                     } else if (data) {
-                        setProducts(data);
-                        const foundIds = new Set(data.map((p: Product) => p.id));
+                        const sanitizedProducts = (data as unknown as Product[]).map((prod) =>
+                            stripInternalMerchantFields(prod as unknown as Record<string, any>) as unknown as Product
+                        );
+                        setProducts(sanitizedProducts);
+                        const foundIds = new Set(sanitizedProducts.map((p: Product) => p.id));
                         const missingIndices: number[] = [];
                         items.forEach((item, idx) => {
                             if (!foundIds.has(item.produto_id)) {
@@ -461,8 +487,28 @@ export default function CartPage() {
         }
     }, [paymentMethod, appliedCoupon, couponCode, handleApplyCoupon]);
 
+    const unavailableCartItems = items
+        .map((item) => {
+            const product = products.find((p) => p.id === item.produto_id);
+            if (!product) return null;
+            const eligibility = resolveProductPurchaseEligibility(product as unknown as MerchantProductInput);
+            return eligibility.purchasable ? null : { item, product, eligibility };
+        })
+        .filter((entry): entry is { item: CartItem; product: Product; eligibility: ReturnType<typeof resolveProductPurchaseEligibility> } => Boolean(entry));
+    const hasUnavailableItems = unavailableCartItems.length > 0;
+
     const handleCheckout = async () => {
         if (isCheckingOutRef.current) return;
+        if (hasUnavailableItems) {
+            const firstIssue = unavailableCartItems[0];
+            showToast(
+                firstIssue.eligibility.reason
+                    ? `${firstIssue.product.nome}: ${firstIssue.eligibility.reason}`
+                    : 'Remova os itens indisponíveis antes de finalizar o pedido.',
+                'error'
+            );
+            return;
+        }
         triggerBeginCheckoutOnce();
 
         if (!clientName.trim()) {
@@ -729,6 +775,29 @@ export default function CartPage() {
             </section>
             <h1 className="titulo-secao" style={{ borderBottom: '1px solid #333', paddingBottom: '15px', marginBottom: '30px' }}>Finalizar Compra</h1>
 
+            {hasUnavailableItems && (
+                <div
+                    role="alert"
+                    style={{
+                        marginBottom: '20px',
+                        padding: '16px 18px',
+                        borderRadius: '10px',
+                        backgroundColor: 'rgba(220, 53, 69, 0.14)',
+                        border: '1px solid #dc3545',
+                        color: '#ffb3b3',
+                    }}
+                >
+                    <strong style={{ display: 'block', color: '#ff6b6b', marginBottom: '4px' }}>
+                        {unavailableCartItems.length === 1
+                            ? 'Há 1 item indisponível no seu carrinho'
+                            : `Há ${unavailableCartItems.length} itens indisponíveis no seu carrinho`}
+                    </strong>
+                    <span style={{ fontSize: '0.92rem', lineHeight: 1.5 }}>
+                        Remova {unavailableCartItems.length === 1 ? 'o item indisponível' : 'os itens indisponíveis'} para liberar a finalização do pedido.
+                    </span>
+                </div>
+            )}
+
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '30px', alignItems: 'flex-start', width: '100%' }}>
                 <div style={{ flex: '1 1 60%', minWidth: '300px', maxWidth: '100%', display: 'flex', flexDirection: 'column', gap: '20px' }}>
                     <AnimatePresence>
@@ -759,13 +828,14 @@ export default function CartPage() {
                         const mediaUrls = Array.isArray(product.media_urls) ? product.media_urls : (Array.isArray(product.imagens) ? product.imagens : []);
                         const foundImg = mediaUrls.find((url: string) => url && typeof url === 'string' && !url.includes('.mp4'));
                         const imageUrl = foundImg || '/imagens/logo_gringa_style.png';
+                        const eligibility = resolveProductPurchaseEligibility(product as unknown as MerchantProductInput);
 
                         return (
                             <motion.div 
                                 key={`${item.produto_id}-${index}`}
                                 initial={{ opacity: 1, x: 0 }}
                                 exit={{ opacity: 0, x: -100, transition: { duration: 0.2 } }}
-                                style={{ display: 'flex', gap: '15px', backgroundColor: '#1a1a1a', padding: '15px', borderRadius: '8px', border: '1px solid #333', position: 'relative', width: '100%', boxSizing: 'border-box' }}
+                                style={{ display: 'flex', gap: '15px', backgroundColor: '#1a1a1a', padding: '15px', borderRadius: '8px', border: eligibility.purchasable ? '1px solid #333' : '1px solid #dc3545', position: 'relative', width: '100%', boxSizing: 'border-box' }}
                             >
                                 <div style={{ width: '100px', height: '100px', flexShrink: 0 }}>
                                     <Link href={`/produto/${getCanonicalProductSlug(product)}`}>
@@ -789,6 +859,28 @@ export default function CartPage() {
                                                 {item.variante.tipo}: {item.variante.opcao}
                                             </p>
                                         )}
+                                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', marginTop: '6px' }}>
+                                            {!eligibility.purchasable ? (
+                                                <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 700, backgroundColor: '#dc3545', color: '#fff', textTransform: 'uppercase' }}>
+                                                    Fora de Estoque
+                                                </span>
+                                            ) : eligibility.isPreorder ? (
+                                                <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 700, backgroundColor: 'rgba(15, 23, 42, 0.92)', color: '#93c5fd', border: '1px solid rgba(96, 165, 250, 0.65)', textTransform: 'uppercase' }}>
+                                                    {eligibility.availabilityDate
+                                                        ? `Pré-venda · previsão ${formatAvailabilityDate(eligibility.availabilityDate)}`
+                                                        : 'Pré-venda'}
+                                                </span>
+                                            ) : (eligibility.isBackorder || eligibility.label === 'Sob Encomenda') ? (
+                                                <span style={{ display: 'inline-block', padding: '2px 8px', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 700, backgroundColor: 'rgba(20, 12, 0, 0.92)', color: '#ffb347', border: '1px solid rgba(255, 165, 0, 0.6)', textTransform: 'uppercase' }}>
+                                                    Sob Encomenda
+                                                </span>
+                                            ) : null}
+                                            {!eligibility.purchasable && eligibility.reason && (
+                                                <span style={{ fontSize: '0.8rem', color: '#ff8a8a' }}>
+                                                    {eligibility.reason}
+                                                </span>
+                                            )}
+                                        </div>
                                     </div>
 
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px', gap: '10px', flexWrap: 'wrap' }}>
@@ -1127,9 +1219,9 @@ export default function CartPage() {
 
                     <motion.button
                         onClick={handleCheckout}
-                        disabled={isCheckingOut}
-                        whileHover={{ scale: 1.02, boxShadow: '0 8px 20px rgba(37, 211, 102, 0.5)' }}
-                        whileTap={{ scale: 0.98 }}
+                        disabled={isCheckingOut || hasUnavailableItems}
+                        whileHover={hasUnavailableItems ? undefined : { scale: 1.02, boxShadow: '0 8px 20px rgba(37, 211, 102, 0.5)' }}
+                        whileTap={hasUnavailableItems ? undefined : { scale: 0.98 }}
                         style={{
                             width: '100%',
                             padding: '18px',
@@ -1139,14 +1231,16 @@ export default function CartPage() {
                             borderRadius: '6px',
                             fontSize: '1.1rem',
                             fontWeight: 'bold',
-                            cursor: isCheckingOut ? 'wait' : 'pointer',
-                            opacity: isCheckingOut ? 0.7 : 1,
+                            cursor: hasUnavailableItems ? 'not-allowed' : (isCheckingOut ? 'wait' : 'pointer'),
+                            opacity: (isCheckingOut || hasUnavailableItems) ? 0.55 : 1,
                             textTransform: 'uppercase',
                             boxShadow: '0 4px 15px rgba(37, 211, 102, 0.3)',
                             boxSizing: 'border-box'
                         }}
                     >
-                        {isCheckingOut ? 'VALIDANDO PEDIDO...' : 'FINALIZAR PEDIDO NO ZAP'}
+                        {hasUnavailableItems
+                            ? 'REMOVA ITENS INDISPONÍVEIS'
+                            : (isCheckingOut ? 'VALIDANDO PEDIDO...' : 'FINALIZAR PEDIDO NO ZAP')}
                     </motion.button>
 
                     <div style={{ display: 'flex', justifyContent: 'space-around', marginTop: '20px', color: '#a1a1aa' }}>

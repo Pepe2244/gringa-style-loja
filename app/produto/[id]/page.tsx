@@ -9,7 +9,7 @@ import { getCanonicalProductSlug } from '@/utils/slugify';
 import { isProntaEntrega, stripAvailabilityTags } from '@/utils/productAvailability';
 import { isProductPromoActive } from '@/lib/checkout-pricing';
 import { getActiveCampaign } from '@/lib/campaign-service';
-import { resolveMerchantOffer } from '@/lib/merchant';
+import { resolveMerchantOffer, stripInternalMerchantFields } from '@/lib/merchant';
 
 function truncateAtWord(text: string, max = 155): string {
     if (text.length <= max) return text;
@@ -56,7 +56,7 @@ interface Props {
     params: Promise<{ id: string }>;
 }
 
-export const revalidate = 3600; // Cache ISR estático de alto desempenho na borda (Cloudflare CDN)
+export const revalidate = 300; // Cache ISR curto (5 minutos) para refletir estoque e promoções rapidamente
 export const dynamicParams = true; // Garante que novos produtos criados no painel sejam gerados sob demanda
 
 export async function generateStaticParams() {
@@ -256,8 +256,8 @@ export default async function ProductPage({ params }: Props) {
             />
             <ProductPageContent
                 id={product.id}
-                initialProduct={product}
-                initialRelatedProducts={initialRelatedProducts}
+                initialProduct={stripInternalMerchantFields(product)}
+                initialRelatedProducts={initialRelatedProducts.map((item: any) => stripInternalMerchantFields(item))}
                 initialIsPromo={initialIsPromo}
                 categoryName={categoryName}
                 activeCampaign={activeCampaign}

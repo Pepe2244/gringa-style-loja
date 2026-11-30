@@ -8,6 +8,7 @@ import {
     type PricedProduct,
 } from '@/lib/checkout-pricing';
 import { getActiveCampaign } from '@/lib/campaign-service';
+import { resolveProductPurchaseEligibility } from '@/lib/merchant';
 import { isColumnMissingError } from '@/lib/product-service';
 import { supabase } from '@/lib/supabase';
 import { createSupabaseAdminClient } from '@/lib/supabase-admin';
@@ -45,7 +46,7 @@ export async function POST(request: Request) {
         const productIds = Array.from(new Set(items.map((item) => item.produto_id)));
         let { data: products, error: productsError } = await supabase
             .from('produtos')
-            .select('id, nome, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, em_estoque')
+            .select('id, nome, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, em_estoque, availability, availability_date')
             .in('id', productIds);
 
         if (productsError && isColumnMissingError(productsError)) {
@@ -61,8 +62,16 @@ export async function POST(request: Request) {
         if (!products || products.length !== productIds.length) {
             return NextResponse.json({ valido: false, mensagem: 'Um ou mais produtos não estão disponíveis.' });
         }
-        if (products.some((product) => product.em_estoque !== true)) {
-            return NextResponse.json({ valido: false, mensagem: 'Um ou mais produtos estão fora de estoque.' });
+        const unavailableEntry = products
+            .map((product) => ({ product, eligibility: resolveProductPurchaseEligibility(product) }))
+            .find((entry) => !entry.eligibility.purchasable);
+        if (unavailableEntry) {
+            return NextResponse.json({
+                valido: false,
+                mensagem: unavailableEntry.eligibility.reason
+                    ? `${unavailableEntry.product.nome}: ${unavailableEntry.eligibility.reason}`
+                    : 'Um ou mais produtos estão indisponíveis no momento.',
+            });
         }
 
         const activeCampaign = await getActiveCampaign();

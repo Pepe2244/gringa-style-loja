@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server';
 import { PHASE_PRODUCTION_BUILD } from 'next/constants';
 import { supabase } from '@/lib/supabase';
+import { createSupabaseAdminClient } from '@/lib/supabase-admin';
 import { getActiveCampaign } from '@/lib/campaign-service';
 import { buildGoogleMerchantFeedXml } from '@/lib/merchant-xml';
 
-export const revalidate = 300; // Revalida a cada 5 minutos para refletir estoque rapidamente
+export const revalidate = 60; // Revalida a cada 1 minuto para refletir estoque e preços rapidamente
 
 export async function GET() {
   try {
@@ -13,9 +14,10 @@ export async function GET() {
     const produtos: any[] = [];
     let from = 0;
     const activeCampaignPromise = getActiveCampaign();
+    const db = process.env.SUPABASE_SERVICE_ROLE_KEY ? createSupabaseAdminClient() : supabase;
 
     while (true) {
-      const { data, error } = await supabase
+      const { data, error } = await db
         .from('produtos')
         .select(`
           *,
@@ -42,12 +44,13 @@ export async function GET() {
     const { xml } = buildGoogleMerchantFeedXml(produtos, {
       siteUrl: SITE_URL,
       activeCampaign,
+      expandVariants: false,
     });
 
     return new NextResponse(xml, {
       headers: {
         'Content-Type': 'application/xml; charset=utf-8',
-        'Cache-Control': 's-maxage=300, stale-while-revalidate=3600',
+        'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=120',
       },
     });
   } catch (error) {

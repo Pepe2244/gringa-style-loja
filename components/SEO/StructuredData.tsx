@@ -236,15 +236,9 @@ export interface ProductData extends Omit<MerchantProductInput, 'variants'> {
 
 const buildShippingDetails = (
   minHandlingTime: number,
-  maxHandlingTime: number,
-  shippingPrice: string
+  maxHandlingTime: number
 ) => ({
   '@type': 'OfferShippingDetails',
-  'shippingRate': {
-    '@type': 'MonetaryAmount',
-    'value': shippingPrice,
-    'currency': 'BRL'
-  },
   'shippingDestination': {
     '@type': 'DefinedRegion',
     'addressCountry': 'BR'
@@ -255,12 +249,6 @@ const buildShippingDetails = (
       '@type': 'QuantitativeValue',
       'minValue': minHandlingTime,
       'maxValue': maxHandlingTime,
-      'unitCode': 'd'
-    },
-    'transitTime': {
-      '@type': 'QuantitativeValue',
-      'minValue': 3,
-      'maxValue': 8,
       'unitCode': 'd'
     }
   }
@@ -369,8 +357,7 @@ function buildProductJsonLd(
     'hasMerchantReturnPolicy': buildMerchantReturnPolicy(),
     'shippingDetails': buildShippingDetails(
       resolved.minHandlingTime,
-      resolved.maxHandlingTime,
-      resolved.estimatedShippingPrice.toFixed(2)
+      resolved.maxHandlingTime
     ),
     'seller': buildSellerOrganization(),
     ...(resolved.salePrice !== null

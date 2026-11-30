@@ -6,22 +6,25 @@ import {
     AlertCircle,
     AlertTriangle,
     CheckCircle2,
+    ChevronDown,
     ExternalLink,
     Info,
     Loader2,
     Package,
     RefreshCw,
     Search,
+    ShieldAlert,
     SlidersHorizontal,
     Wrench,
     XCircle,
 } from 'lucide-react';
-import { getMerchantDiagnosticsData } from '@/app/actions/admin-data';
+import { getMerchantDiagnosticsData, type MerchantSchemaStatus } from '@/app/actions/admin-data';
 import type {
     MerchantCatalogDiagnostic,
     MerchantProductDiagnostic,
     MerchantProductStatus,
 } from '@/lib/merchant';
+import type { MerchantFeedDiffReport } from '@/lib/merchant-diff';
 import { getProxiedImageUrl } from '@/utils/imageUrl';
 
 type FilterStatus = 'all' | MerchantProductStatus;
@@ -71,6 +74,8 @@ export default function MerchantDiagnosticsManager({
     onEditProduct,
 }: MerchantDiagnosticsManagerProps) {
     const [diagnostic, setDiagnostic] = useState<MerchantCatalogDiagnostic | null>(null);
+    const [feedDiff, setFeedDiff] = useState<MerchantFeedDiffReport | null>(null);
+    const [schemaStatus, setSchemaStatus] = useState<MerchantSchemaStatus | null>(null);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
     const [error, setError] = useState<string | null>(null);
@@ -87,7 +92,9 @@ export default function MerchantDiagnosticsManager({
             if (!result.success) {
                 throw new Error(result.error || 'Falha ao carregar diagnóstico Merchant.');
             }
-            setDiagnostic(result.data);
+            setDiagnostic(result.data.diagnostic);
+            setFeedDiff(result.data.feedDiff);
+            setSchemaStatus(result.data.schemaStatus);
         } catch (err: any) {
             console.error('Erro ao buscar diagnóstico Merchant:', err);
             setError(err?.message || 'Erro ao carregar diagnóstico Merchant.');
@@ -485,6 +492,37 @@ export default function MerchantDiagnosticsManager({
                 </div>
             ) : diagnostic ? (
                 <>
+                    {schemaStatus?.missingMigration && (
+                        <div
+                            style={{
+                                background: 'rgba(248, 113, 113, 0.12)',
+                                border: '1px solid rgba(248, 113, 113, 0.45)',
+                                borderRadius: '10px',
+                                padding: '14px 16px',
+                                marginBottom: '18px',
+                                color: '#fca5a5',
+                                display: 'flex',
+                                alignItems: 'flex-start',
+                                gap: '12px',
+                                fontSize: '0.88rem',
+                                lineHeight: 1.5,
+                            }}
+                        >
+                            <AlertTriangle size={20} style={{ flexShrink: 0, marginTop: '2px', color: '#f87171' }} />
+                            <div>
+                                <strong style={{ color: '#f87171', display: 'block', marginBottom: '2px' }}>
+                                    Estrutura Merchant 2.0 pendente no Supabase
+                                </strong>
+                                <span>{schemaStatus.message}</span>
+                                {schemaStatus.missingColumns.length > 0 && (
+                                    <div style={{ marginTop: '4px', fontSize: '0.78rem', color: '#fda4af' }}>
+                                        Colunas verificadas ausentes: <code>{schemaStatus.missingColumns.join(', ')}</code>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
                     {/* 5 KPI Cards */}
                     <div
                         style={{
@@ -513,6 +551,213 @@ export default function MerchantDiagnosticsManager({
                             </div>
                         ))}
                     </div>
+
+                    {feedDiff && (
+                        <div
+                            style={{
+                                background: '#181818',
+                                border: '1px solid #2b2b2b',
+                                borderRadius: '12px',
+                                padding: '16px',
+                                marginBottom: '20px',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '14px',
+                            }}
+                        >
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                                <h3
+                                    style={{
+                                        margin: 0,
+                                        color: '#FFA500',
+                                        fontSize: '1rem',
+                                        fontWeight: 700,
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '8px',
+                                    }}
+                                >
+                                    <ShieldAlert size={18} />
+                                    <span>Proteção do Catálogo — Comparação Feed 1.0 vs 2.0</span>
+                                </h3>
+                                <span style={{ fontSize: '0.78rem', color: '#9ca3af' }}>
+                                    Prontidão de Marcas:{' '}
+                                    <strong style={{ color: feedDiff.brandReadiness.missing === 0 ? '#4ade80' : '#fbbf24' }}>
+                                        {feedDiff.brandReadiness.confirmed} / {feedDiff.brandReadiness.total} ({feedDiff.brandReadiness.percent}%)
+                                    </strong>
+                                </span>
+                            </div>
+
+                            <div
+                                style={{
+                                    display: 'grid',
+                                    gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
+                                    gap: '10px',
+                                }}
+                            >
+                                {[
+                                    { label: 'Feed 1.0 (anterior)', value: String(feedDiff.legacyCount), color: '#e5e7eb' },
+                                    { label: 'Feed 2.0 (novo)', value: String(feedDiff.modernCount), color: '#FFA500' },
+                                    {
+                                        label: 'IDs preservados',
+                                        value: `${feedDiff.preservedCount} (${feedDiff.idPreservationRate}%)`,
+                                        color: feedDiff.idPreservationRate >= 100 ? '#4ade80' : '#fbbf24',
+                                    },
+                                    { label: 'Adicionados', value: String(feedDiff.added.length), color: '#60a5fa' },
+                                    {
+                                        label: 'Bloqueados por erro',
+                                        value: String(feedDiff.blockedByValidation.length),
+                                        color: feedDiff.blockedByValidation.length > 0 ? '#f87171' : '#4ade80',
+                                    },
+                                    { label: 'Desativados', value: String(feedDiff.removedByDisable.length), color: '#9ca3af' },
+                                    { label: 'Modificados', value: String(feedDiff.modified.length), color: '#fbbf24' },
+                                    {
+                                        label: 'Prontidão de Marcas',
+                                        value: `${feedDiff.brandReadiness.confirmed}/${feedDiff.brandReadiness.total}`,
+                                        color: feedDiff.brandReadiness.missing === 0 ? '#4ade80' : '#fbbf24',
+                                    },
+                                ].map((metric) => (
+                                    <div
+                                        key={metric.label}
+                                        style={{
+                                            background: '#121212',
+                                            border: '1px solid #262626',
+                                            borderRadius: '8px',
+                                            padding: '10px 12px',
+                                        }}
+                                    >
+                                        <div style={{ fontSize: '0.72rem', color: '#9ca3af', marginBottom: '4px' }}>
+                                            {metric.label}
+                                        </div>
+                                        <div style={{ fontSize: '1.1rem', fontWeight: 700, color: metric.color }}>
+                                            {metric.value}
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+
+                            {feedDiff.blockedByValidation.length > 0 && (
+                                <div
+                                    style={{
+                                        background: 'rgba(248, 113, 113, 0.1)',
+                                        border: '1px solid rgba(248, 113, 113, 0.45)',
+                                        borderRadius: '10px',
+                                        padding: '14px',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: '10px',
+                                    }}
+                                >
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#f87171', fontWeight: 700, fontSize: '0.9rem' }}>
+                                        <XCircle size={17} />
+                                        <span>
+                                            {feedDiff.blockedByValidation.length} produto(s) ativo(s) bloqueado(s) por erro impeditivo no Feed 2.0
+                                        </span>
+                                    </div>
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                        {feedDiff.blockedByValidation.map((blocked) => (
+                                            <div
+                                                key={blocked.id}
+                                                style={{
+                                                    background: '#141414',
+                                                    border: '1px solid rgba(248, 113, 113, 0.3)',
+                                                    borderRadius: '8px',
+                                                    padding: '10px 12px',
+                                                    display: 'flex',
+                                                    justifyContent: 'space-between',
+                                                    alignItems: 'flex-start',
+                                                    gap: '12px',
+                                                    flexWrap: 'wrap',
+                                                }}
+                                            >
+                                                <div style={{ flex: 1, minWidth: '220px' }}>
+                                                    <div style={{ color: '#f3f4f6', fontWeight: 700, fontSize: '0.86rem', marginBottom: '4px' }}>
+                                                        #{blocked.id} — {blocked.title}
+                                                    </div>
+                                                    <ul style={{ margin: 0, paddingLeft: '18px', color: '#fca5a5', fontSize: '0.8rem' }}>
+                                                        {blocked.reasons.map((reason, idx) => (
+                                                            <li key={`${blocked.id}-reason-${idx}`}>{reason}</li>
+                                                        ))}
+                                                    </ul>
+                                                </div>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => onEditProduct?.(Number(blocked.id))}
+                                                    className="btn"
+                                                    style={{
+                                                        padding: '7px 12px',
+                                                        fontSize: '0.8rem',
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        gap: '6px',
+                                                        flexShrink: 0,
+                                                    }}
+                                                >
+                                                    <Wrench size={14} />
+                                                    <span>Corrigir no Merchant</span>
+                                                </button>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </div>
+                            )}
+
+                            {feedDiff.modified.length > 0 && (
+                                <details
+                                    style={{
+                                        background: '#121212',
+                                        border: '1px solid #262626',
+                                        borderRadius: '8px',
+                                        padding: '10px 12px',
+                                    }}
+                                >
+                                    <summary
+                                        style={{
+                                            cursor: 'pointer',
+                                            color: '#e5e7eb',
+                                            fontSize: '0.85rem',
+                                            fontWeight: 600,
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'space-between',
+                                            listStyle: 'none',
+                                        }}
+                                    >
+                                        <span>Ver {feedDiff.modified.length} item(ns) modificado(s) entre Feed 1.0 e 2.0</span>
+                                        <ChevronDown size={15} />
+                                    </summary>
+                                    <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '280px', overflowY: 'auto' }}>
+                                        {feedDiff.modified.map((mod) => (
+                                            <div
+                                                key={`mod-${mod.id}`}
+                                                style={{
+                                                    background: '#181818',
+                                                    border: '1px solid #2b2b2b',
+                                                    borderRadius: '6px',
+                                                    padding: '8px 10px',
+                                                    fontSize: '0.8rem',
+                                                }}
+                                            >
+                                                <div style={{ color: '#FFA500', fontWeight: 700, marginBottom: '4px' }}>
+                                                    #{mod.id} — {mod.title}
+                                                </div>
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', color: '#d1d5db' }}>
+                                                    {mod.changes.map((chg, idx) => (
+                                                        <div key={`mod-${mod.id}-${chg.field}-${idx}`}>
+                                                            <strong>{chg.field}:</strong>{' '}
+                                                            <span style={{ color: '#f87171' }}>{chg.before ?? 'null'}</span>{' '}
+                                                            <span style={{ color: '#888' }}>→</span>{' '}
+                                                            <span style={{ color: '#4ade80' }}>{chg.after ?? 'null'}</span>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                </details>
+                            )}
+                        </div>
+                    )}
 
                     {/* Filtros e Busca */}
                     <div

@@ -5,10 +5,18 @@ import Image from 'next/image';
 // Caminhos relativos para compatibilidade com o ambiente atual
 import { supabase } from '../../lib/supabase';
 import { Product, Category, ProductVariant } from '../../types';
-import { Trash2, Edit, Plus, AlertCircle, Loader2, Package, Tag, Settings2, RefreshCw, Calendar, Eye, Store } from 'lucide-react';
+import { Trash2, Edit, Plus, AlertCircle, AlertTriangle, Loader2, Package, Tag, Settings2, RefreshCw, Calendar, Eye, Store } from 'lucide-react';
 import { compressImage } from '../../utils/imageCompression';
 import { getProxiedImageUrl } from '../../utils/imageUrl';
-import { deleteProduct, saveProduct, setProductStock, setProductProntaEntrega } from '@/app/actions/admin-data';
+import {
+    checkMerchantSchemaStatus,
+    deleteProduct,
+    getAdminProducts,
+    saveProduct,
+    setProductStock,
+    setProductProntaEntrega,
+    type MerchantSchemaStatus,
+} from '@/app/actions/admin-data';
 import { revalidateProductCache } from '@/app/actions/produtos';
 import { slugify, getCanonicalProductSlug } from '@/utils/slugify';
 import { isProntaEntrega, stripAvailabilityTags, applyProntaEntregaToTags } from '@/utils/productAvailability';
@@ -61,6 +69,7 @@ export default function ProductManager({
     const [modalTab, setModalTab] = useState<'geral' | 'merchant' | 'previa'>('geral');
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
+    const [schemaStatus, setSchemaStatus] = useState<MerchantSchemaStatus | null>(null);
     const [syncingCache, setSyncingCache] = useState(false);
     const [togglingIds, setTogglingIds] = useState<number[]>([]);
 
@@ -93,7 +102,7 @@ export default function ProductManager({
         const init = async () => {
             setLoading(true);
             try {
-                await Promise.all([fetchProducts(), fetchCategories()]);
+                await Promise.all([fetchProducts(), fetchCategories(), fetchSchemaStatus()]);
             } finally {
                 setLoading(false);
             }
@@ -101,15 +110,26 @@ export default function ProductManager({
         init();
     }, []);
 
+    const fetchSchemaStatus = async () => {
+        try {
+            const result = await checkMerchantSchemaStatus();
+            if (result.success) {
+                setSchemaStatus(result.data);
+            }
+        } catch (err) {
+            console.error('Erro ao verificar schema Merchant 2.0:', err);
+        }
+    };
+
     const fetchProducts = async () => {
         try {
-            const { data, error: fetchError } = await supabase.from('produtos').select('*').order('id');
-            if (fetchError) throw fetchError;
-            setProducts(data || []);
+            const result = await getAdminProducts();
+            if (!result.success) throw new Error(result.error || 'Falha na ligação com o banco de dados.');
+            setProducts(result.data || []);
             setError(null);
         } catch (err: any) {
             console.error('Erro ao buscar produtos:', err);
-            setError('Falha na ligação com o banco de dados.');
+            setError(err?.message || 'Falha na ligação com o banco de dados.');
         }
     };
 
@@ -431,12 +451,21 @@ export default function ProductManager({
         try {
             const result = await saveProduct(productData, editingProduct?.id);
             if (!result.success) throw new Error(result.error);
-            alert(editingProduct ? 'Produto atualizado com sucesso!' : 'Produto criado com sucesso!');
+            if (result.data?.migrationPending && result.data.warning) {
+                alert(result.data.warning);
+            } else {
+                alert(editingProduct ? 'Produto atualizado com sucesso!' : 'Produto criado com sucesso!');
+            }
             closeModal();
             fetchProducts();
         } catch (error: any) {
             console.error('Erro ao salvar produto:', error);
-            alert(`Erro ao salvar: ${error.message}`);
+            const message = String(error?.message || 'Erro desconhecido ao salvar produto.');
+            if (message.startsWith('MIGRATION_REQUIRED:')) {
+                alert(message.replace(/^MIGRATION_REQUIRED:\s*/i, 'Migração obrigatória pendente:\n\n'));
+            } else {
+                alert(`Erro ao salvar: ${message}`);
+            }
         } finally {
             setLoading(false);
         }
@@ -557,6 +586,34 @@ export default function ProductManager({
                     </button>
                 </div>
             </div>
+
+            {schemaStatus?.missingMigration && (
+                <div
+                    style={{
+                        background: 'rgba(248, 113, 113, 0.12)',
+                        border: '1px solid rgba(248, 113, 113, 0.45)',
+                        borderRadius: '10px',
+                        padding: '14px 16px',
+                        marginBottom: '18px',
+                        color: '#fca5a5',
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: '12px',
+                        fontSize: '0.88rem',
+                        lineHeight: 1.5,
+                    }}
+                >
+                    <AlertTriangle size={20} style={{ flexShrink: 0, marginTop: '2px', color: '#f87171' }} />
+                    <div>
+                        <strong style={{ color: '#f87171', display: 'block', marginBottom: '2px' }}>
+                            Migração SQL do Merchant 2.0 pendente no Supabase
+                        </strong>
+                        <span>
+                            Aplique a migração <code>20261130000000_merchant_2_0_commercial_fields.sql</code> no Supabase antes de salvar atributos comerciais do Merchant 2.0 ou datas promocionais.
+                        </span>
+                    </div>
+                </div>
+            )}
 
             {loading && products.length === 0 ? (
                 <div style={{ textAlign: 'center', padding: '100px 20px', color: 'white' }}>
@@ -989,6 +1046,7 @@ export default function ProductManager({
                                     draftProduct={draftMerchantProduct}
                                     mediaOptions={existingMedia}
                                     categoryName={selectedCategory?.nome ?? null}
+                                    missingMigration={Boolean(schemaStatus?.missingMigration)}
                                 />
                             )}
 

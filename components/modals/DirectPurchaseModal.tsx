@@ -9,6 +9,7 @@ import Image from 'next/image';
 import { buildStorageUrl, buildWhatsAppUrl } from '@/lib/site-config';
 import { getProxiedImageUrl } from '@/utils/imageUrl';
 import { getUnitPrice } from '@/lib/checkout-pricing';
+import { resolveProductPurchaseEligibility, type MerchantProductInput } from '@/lib/merchant';
 import { createOrderRecord } from '@/app/actions/checkout';
 import { formatCpf, isValidCpf } from '@/lib/validation';
 import { trackBeginCheckout } from '@/utils/analytics';
@@ -134,6 +135,8 @@ export default function DirectPurchaseModal({
             }
         }
     }, [isOpen, product, initialVariant]);
+
+    const eligibility = product ? resolveProductPurchaseEligibility(product as unknown as MerchantProductInput) : null;
 
     if (!product) return null;
 
@@ -264,6 +267,10 @@ export default function DirectPurchaseModal({
 
     const handleDirectPurchase = async () => {
         if (isCheckingOutRef.current) return;
+        if (eligibility && !eligibility.purchasable) {
+            showToast(eligibility.reason || 'Este produto não está disponível para compra no momento.', 'error');
+            return;
+        }
         if (!clientName.trim()) {
             showToast('Por favor, preencha seu nome.', 'error');
             return;
@@ -464,7 +471,7 @@ export default function DirectPurchaseModal({
             message += `Aguardo as instruções finais!`;
 
             const whatsappUrl = buildWhatsAppUrl(message);
-            window.location.href = whatsappUrl;
+            window.location.assign(whatsappUrl);
             onClose();
         } catch (error) {
             showToast(error instanceof Error ? error.message : 'Não foi possível validar o pedido.', 'error');
@@ -507,9 +514,35 @@ export default function DirectPurchaseModal({
                         {paymentMethod === 'PIX' && product.preco_pix && product.preco_pix > 0 && (
                             <p style={{ fontSize: '0.85rem', color: '#fff', margin: '4px 0 0', fontWeight: '700' }}>Preço PIX</p>
                         )}
+                        {eligibility?.isPreorder && eligibility.availabilityDate && (
+                            <p style={{ fontSize: '0.85rem', color: '#93c5fd', margin: '6px 0 0', fontWeight: '600' }}>
+                                Pré-venda — previsão: {new Date(eligibility.availabilityDate).toLocaleDateString('pt-BR', { timeZone: 'UTC' })}
+                            </p>
+                        )}
                     </div>
                 </div>
             </div>
+
+            {eligibility && !eligibility.purchasable && (
+                <div
+                    role="alert"
+                    style={{
+                        marginTop: '14px',
+                        padding: '12px 14px',
+                        borderRadius: '8px',
+                        backgroundColor: 'rgba(220, 53, 69, 0.14)',
+                        border: '1px solid #dc3545',
+                        color: '#ffb3b3',
+                        fontSize: '0.9rem',
+                        lineHeight: 1.45,
+                    }}
+                >
+                    <strong style={{ display: 'block', color: '#ff6b6b', marginBottom: '2px' }}>
+                        {eligibility.label}
+                    </strong>
+                    <span>{eligibility.reason || 'Este produto não está disponível para compra no momento.'}</span>
+                </div>
+            )}
 
             {hasVariants && (
                 <div className="campo-variante" style={{ marginTop: '15px', marginBottom: '15px' }}>
@@ -691,8 +724,20 @@ export default function DirectPurchaseModal({
                 </div>
             )}
 
-            <button type="button" className="btn btn-finalizar" onClick={handleDirectPurchase} disabled={isCheckingOut} style={{ marginTop: '20px' }}>
-                {isCheckingOut ? 'Validando pedido...' : 'Confirmar Pedido no WhatsApp'}
+            <button
+                type="button"
+                className="btn btn-finalizar"
+                onClick={handleDirectPurchase}
+                disabled={isCheckingOut || (eligibility ? !eligibility.purchasable : false)}
+                style={{
+                    marginTop: '20px',
+                    opacity: eligibility && !eligibility.purchasable ? 0.5 : 1,
+                    cursor: eligibility && !eligibility.purchasable ? 'not-allowed' : undefined,
+                }}
+            >
+                {eligibility && !eligibility.purchasable
+                    ? 'Produto Indisponível'
+                    : (isCheckingOut ? 'Validando pedido...' : 'Confirmar Pedido no WhatsApp')}
             </button>
             <p style={{ marginTop: '14px', fontSize: '0.78rem', color: '#a1a1aa', textAlign: 'center', lineHeight: '1.4' }}>
                 Compra protegida conforme nossa{' '}

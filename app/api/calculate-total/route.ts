@@ -9,6 +9,7 @@ import {
     type PricedProduct,
 } from '@/lib/checkout-pricing';
 import { getActiveCampaign } from '@/lib/campaign-service';
+import { resolveProductPurchaseEligibility } from '@/lib/merchant';
 import { isColumnMissingError } from '@/lib/product-service';
 import { supabase } from '@/lib/supabase';
 import { createSupabaseAdminClient } from '@/lib/supabase-admin';
@@ -33,7 +34,7 @@ export async function POST(request: Request) {
         const productIds = Array.from(new Set(items.map((item) => item.produto_id)));
         let { data: products, error } = await supabase
             .from('produtos')
-            .select('id, nome, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, em_estoque, variants')
+            .select('id, nome, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, em_estoque, availability, availability_date, variants')
             .in('id', productIds);
 
         if (error && isColumnMissingError(error)) {
@@ -50,10 +51,14 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: 'Um ou mais produtos não estão disponíveis.' }, { status: 400 });
         }
 
-        const unavailableProduct = products.find((product) => product.em_estoque !== true);
-        if (unavailableProduct) {
+        const unavailableEntry = products
+            .map((product) => ({ product, eligibility: resolveProductPurchaseEligibility(product) }))
+            .find((entry) => !entry.eligibility.purchasable);
+        if (unavailableEntry) {
             return NextResponse.json({
-                error: `O produto ${unavailableProduct.id} está fora de estoque.`,
+                error: unavailableEntry.eligibility.reason
+                    ? `${unavailableEntry.product.nome}: ${unavailableEntry.eligibility.reason}`
+                    : `O produto ${unavailableEntry.product.nome} está indisponível no momento.`,
             }, { status: 409 });
         }
 

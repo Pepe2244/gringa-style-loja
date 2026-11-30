@@ -14,9 +14,15 @@ import {
     MERCHANT_CONDITIONS,
     MERCHANT_GENDERS,
     validateMerchantCatalog,
+    type MerchantCatalogDiagnostic,
     type MerchantProductInput,
 } from '@/lib/merchant';
+import {
+    compareLegacyAndModernFeeds,
+    type MerchantFeedDiffReport,
+} from '@/lib/merchant-diff';
 import { siteConfig } from '@/lib/site-config';
+import type { Product } from '@/types';
 import { applyProntaEntregaToTags } from '@/utils/productAvailability';
 import { getCanonicalProductSlug } from '@/utils/slugify';
 
@@ -179,6 +185,78 @@ function isAnyMissingColumnError(error: unknown): boolean {
         return msg.includes('schema cache') || msg.includes('does not exist');
     }
     return false;
+}
+
+export type MerchantSchemaStatus = {
+    ready: boolean;
+    missingMigration: boolean;
+    missingColumns: string[];
+    message: string;
+};
+
+const MERCHANT_SCHEMA_PROBE_COLUMNS = [
+    'merchant_enabled',
+    'brand',
+    'availability',
+    'availability_date',
+    'custom_label_0',
+] as const;
+
+async function inspectMerchantSchemaStatus(
+    client: ReturnType<typeof createSupabaseAdminClient>
+): Promise<MerchantSchemaStatus> {
+    const { error } = await client
+        .from('produtos')
+        .select('merchant_enabled, brand, availability, availability_date, custom_label_0')
+        .limit(1);
+
+    if (error) {
+        if (isAnyMissingColumnError(error)) {
+            return {
+                ready: false,
+                missingMigration: true,
+                missingColumns: [...MERCHANT_SCHEMA_PROBE_COLUMNS],
+                message: 'Migração SQL do Merchant 2.0 (20261130000000_merchant_2_0_commercial_fields.sql) pendente no Supabase.',
+            };
+        }
+        throw error;
+    }
+
+    return {
+        ready: true,
+        missingMigration: false,
+        missingColumns: [],
+        message: 'Estrutura Merchant 2.0 ativa no Supabase.',
+    };
+}
+
+export async function checkMerchantSchemaStatus(): Promise<AdminResult<MerchantSchemaStatus>> {
+    return runAdmin(async (client) => inspectMerchantSchemaStatus(client));
+}
+
+export async function getAdminProducts(): Promise<AdminResult<Product[]>> {
+    return runAdmin(async (client) => {
+        const PAGE_SIZE = 1000;
+        const MAX_PAGES = 20;
+        const produtos: Product[] = [];
+
+        for (let page = 0; page < MAX_PAGES; page++) {
+            const from = page * PAGE_SIZE;
+            const to = from + PAGE_SIZE - 1;
+            const { data, error } = await client
+                .from('produtos')
+                .select('*')
+                .order('id', { ascending: true })
+                .range(from, to);
+
+            if (error) throw error;
+            if (!data || data.length === 0) break;
+            produtos.push(...(data as Product[]));
+            if (data.length < PAGE_SIZE) break;
+        }
+
+        return produtos;
+    });
 }
 
 function revalidateProducts(slug?: string, id?: number) {
@@ -495,7 +573,25 @@ export async function saveProduct(input: unknown, id?: number) {
             ? client.from('produtos').update(payload).eq('id', targetId)
             : client.from('produtos').insert(payload);
         let { error } = await query;
+        let migrationPending = false;
+        let warning: string | null = null;
+
         if (error && isAnyMissingColumnError(error)) {
+            const hasPromoSchedule = payload.inicio_promocao != null || payload.fim_promocao != null;
+            const hasNonDefaultMerchantFields = MERCHANT_COLUMNS.some((col) => {
+                if (!(col in payload)) return false;
+                const value = payload[col];
+                if (col === 'merchant_enabled') return value === false;
+                if (col === 'condition') return value != null && value !== 'new';
+                return value != null;
+            });
+
+            if (hasPromoSchedule || hasNonDefaultMerchantFields) {
+                throw new Error(
+                    'MIGRATION_REQUIRED: A migração SQL do Merchant 2.0 (20261130000000_merchant_2_0_commercial_fields.sql) ainda não foi aplicada no Supabase. Os atributos comerciais e datas promocionais NÃO foram descartados; aplique a migração antes de salvá-los.'
+                );
+            }
+
             const strippedPayload = { ...payload };
             delete strippedPayload.inicio_promocao;
             delete strippedPayload.fim_promocao;
@@ -507,6 +603,10 @@ export async function saveProduct(input: unknown, id?: number) {
                 : client.from('produtos').insert(strippedPayload);
             const fallbackRes = await fallbackQuery;
             error = fallbackRes.error;
+            if (!error) {
+                migrationPending = true;
+                warning = 'Produto salvo apenas com os campos básicos porque a migração SQL do Merchant 2.0 ainda não foi aplicada no Supabase.';
+            }
         }
         if (error) throw error;
         const canonicalSlug = getCanonicalProductSlug({ id: targetId ?? 0, nome, slug });
@@ -521,10 +621,17 @@ export async function saveProduct(input: unknown, id?: number) {
             revalidatePath(`/produto/${oldRawSlug}`, 'layout');
             revalidatePath(`/produto/${oldRawSlug}/opengraph-image`);
         }
+        return { migrationPending, warning };
     });
 }
 
-export async function getMerchantDiagnosticsData() {
+export async function getMerchantDiagnosticsData(): Promise<
+    AdminResult<{
+        diagnostic: MerchantCatalogDiagnostic;
+        feedDiff: MerchantFeedDiffReport;
+        schemaStatus: MerchantSchemaStatus;
+    }>
+> {
     return runAdmin(async (client) => {
         const PAGE_SIZE = 1000;
         const MAX_PAGES = 20;
@@ -548,15 +655,23 @@ export async function getMerchantDiagnosticsData() {
             return produtos;
         };
 
-        const [produtos, activeCampaign] = await Promise.all([
+        const [schemaStatus, produtos, activeCampaign] = await Promise.all([
+            inspectMerchantSchemaStatus(client),
             fetchAllProducts(),
             getActiveCampaign(),
         ]);
 
-        return validateMerchantCatalog(produtos, {
+        const diagnostic = validateMerchantCatalog(produtos, {
             siteUrl: siteConfig.appUrl,
             activeCampaign,
         });
+        const feedDiff = compareLegacyAndModernFeeds(produtos, {
+            siteUrl: siteConfig.appUrl,
+            activeCampaign,
+            expandVariants: false,
+        });
+
+        return { diagnostic, feedDiff, schemaStatus };
     });
 }
 

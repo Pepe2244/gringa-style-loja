@@ -10,8 +10,11 @@ import {
     isProductPromoActive,
 } from '@/lib/checkout-pricing';
 import {
-    resolveMerchantAvailability,
+    PUBLIC_PRODUCT_COLUMNS,
+    PUBLIC_PRODUCT_COLUMNS_LEGACY,
     resolveMerchantHandlingTime,
+    resolveProductPurchaseEligibility,
+    stripInternalMerchantFields,
 } from '@/lib/merchant';
 import Link from 'next/link';
 import { useToast } from '@/context/ToastContext';
@@ -33,8 +36,16 @@ import { useRecentlyViewedStore } from '@/store/useRecentlyViewedStore';
 import { useAnalytics } from '@/components/AdvancedAnalytics';
 import { buildStorageUrl, buildWhatsAppUrl } from '@/lib/site-config';
 import { getCanonicalProductSlug } from '@/utils/slugify';
-import { isProntaEntrega } from '@/utils/productAvailability';
 import { trackSelectItem } from '@/utils/analytics';
+
+const isColumnMissingError = (error: unknown): boolean => {
+    const err = error as { code?: string; message?: string } | null;
+    return Boolean(
+        err &&
+        (err.code === '42703' ||
+            (typeof err.message === 'string' && err.message.toLowerCase().includes('does not exist')))
+    );
+};
 
 const BLUR_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
@@ -125,21 +136,30 @@ export default function ProductPageContent({
     }, []);
 
     const fetchRelatedProducts = useCallback(async (currentProduct: Product) => {
-        let query = supabase.from('produtos').select('*').neq('id', currentProduct.id).limit(10);
+        const buildRelatedQuery = (columns: string) => {
+            if (currentProduct.produtos_relacionados_ids && currentProduct.produtos_relacionados_ids.length > 0) {
+                return supabase.from('produtos').select(columns).in('id', currentProduct.produtos_relacionados_ids);
+            }
+            let query = supabase.from('produtos').select(columns).neq('id', currentProduct.id).limit(10);
+            if (currentProduct.categoria_id) {
+                query = query.eq('categoria_id', currentProduct.categoria_id);
+            }
+            return query;
+        };
 
-        if (currentProduct.produtos_relacionados_ids && currentProduct.produtos_relacionados_ids.length > 0) {
-            query = supabase.from('produtos').select('*').in('id', currentProduct.produtos_relacionados_ids);
-        } else if (currentProduct.categoria_id) {
-            query = query.eq('categoria_id', currentProduct.categoria_id);
+        let { data, error } = await buildRelatedQuery(PUBLIC_PRODUCT_COLUMNS);
+        if (error && isColumnMissingError(error)) {
+            const fallback = await buildRelatedQuery(PUBLIC_PRODUCT_COLUMNS_LEGACY);
+            data = fallback.data as any;
+            error = fallback.error;
         }
 
-        const { data } = await query;
-
-        if (data) {
+        if (data && !error) {
+            const sanitized = (data as unknown as Product[]).map((item) => stripInternalMerchantFields(item));
             if (currentProduct.produtos_relacionados_ids && currentProduct.produtos_relacionados_ids.length > 0) {
-                setRelatedProducts(data);
+                setRelatedProducts(sanitized);
             } else {
-                const sorted = data.sort((a, b) => b.id - a.id).slice(0, 4);
+                const sorted = sanitized.sort((a, b) => b.id - a.id).slice(0, 4);
                 setRelatedProducts(sorted);
             }
         }
@@ -148,11 +168,25 @@ export default function ProductPageContent({
     const fetchProduct = useCallback(async (productId: number) => {
         setLoading(true);
         try {
-            const { data, error } = await supabase.from('produtos').select('*').eq('id', productId).single();
+            let { data, error } = await supabase
+                .from('produtos')
+                .select(PUBLIC_PRODUCT_COLUMNS)
+                .eq('id', productId)
+                .single();
+            if (error && isColumnMissingError(error)) {
+                const fallback = await supabase
+                    .from('produtos')
+                    .select(PUBLIC_PRODUCT_COLUMNS_LEGACY)
+                    .eq('id', productId)
+                    .single();
+                data = fallback.data as any;
+                error = fallback.error;
+            }
             if (error) throw error;
-            setProduct(data);
-            setupProductState(data);
-            fetchRelatedProducts(data);
+            const sanitized = stripInternalMerchantFields(data as unknown as Product);
+            setProduct(sanitized);
+            setupProductState(sanitized);
+            fetchRelatedProducts(sanitized);
         } catch (error) {
             console.error('Error fetching product:', error);
         } finally {
@@ -245,6 +279,11 @@ export default function ProductPageContent({
         if (!product) return;
 
         const variants = product.variants as unknown as ProductVariant | null;
+        const purchaseEligibility = resolveProductPurchaseEligibility({ ...product, variants });
+        if (!purchaseEligibility.purchasable) {
+            showToast(purchaseEligibility.reason || 'Produto indisponível no momento.', 'error');
+            return;
+        }
         const hasValidVariants = Boolean(variants && Array.isArray(variants.opcoes) && variants.opcoes.length > 0);
         if (hasValidVariants && !selectedVariant) {
             showToast(`Por favor, selecione uma opção de ${variants?.tipo || 'variação'}`, 'error');
@@ -383,11 +422,15 @@ export default function ProductPageContent({
         : 0;
 
     const merchantProductInput = { ...product, variants };
-    const resolvedAvailability = resolveMerchantAvailability(merchantProductInput);
+    const eligibility = resolveProductPurchaseEligibility(merchantProductInput);
     const resolvedHandlingTime = resolveMerchantHandlingTime(merchantProductInput);
-    const formattedAvailabilityDate = resolvedAvailability.availabilityDate
-        ? new Date(resolvedAvailability.availabilityDate).toLocaleDateString('pt-BR', { timeZone: 'UTC' })
+    const formattedAvailabilityDate = eligibility.availabilityDate
+        ? new Date(eligibility.availabilityDate).toLocaleDateString('pt-BR', { timeZone: 'UTC' })
         : null;
+    const handlingTimeRange =
+        resolvedHandlingTime.minHandlingTime === resolvedHandlingTime.maxHandlingTime
+            ? `${resolvedHandlingTime.minHandlingTime} ${resolvedHandlingTime.minHandlingTime === 1 ? 'dia útil' : 'dias úteis'}`
+            : `${resolvedHandlingTime.minHandlingTime}–${resolvedHandlingTime.maxHandlingTime} dias úteis`;
     const handlingTimeLabel =
         resolvedHandlingTime.minHandlingTime === resolvedHandlingTime.maxHandlingTime
             ? resolvedHandlingTime.minHandlingTime === 0
@@ -730,38 +773,42 @@ export default function ProductPageContent({
                     </div>
 
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', marginBottom: '10px' }}>
-                        {resolvedAvailability.availability === 'out_of_stock' ? (
+                        {!eligibility.purchasable ? (
                             <p className="status-estoque-detalhe fora-de-estoque" style={{ display: 'inline-block', padding: '6px 12px', borderRadius: '999px', fontSize: '0.85rem', fontWeight: 'bold', backgroundColor: 'rgba(220, 53, 69, 0.15)', color: '#f87171', border: '1px solid rgba(220, 53, 69, 0.3)' }}>
-                                ✕ Fora de Estoque
+                                ✕ {eligibility.isPreorder ? 'Pré-venda (sem data definida)' : eligibility.label}
                             </p>
-                        ) : resolvedAvailability.availability === 'preorder' ? (
+                        ) : eligibility.isPreorder ? (
                             <p className="status-estoque-detalhe sob-encomenda" style={{ display: 'inline-block', padding: '6px 12px', borderRadius: '999px', fontSize: '0.85rem', fontWeight: 'bold', backgroundColor: 'rgba(245, 158, 11, 0.15)', color: '#fbbf24', border: '1px solid rgba(245, 158, 11, 0.35)' }}>
-                                📦 Pré-venda{formattedAvailabilityDate ? ` · Envio em ${formattedAvailabilityDate}` : ''}
+                                📅 Pré-venda{formattedAvailabilityDate ? ` · Envio em ${formattedAvailabilityDate}` : ''}
                             </p>
-                        ) : resolvedAvailability.availability === 'backorder' ? (
+                        ) : eligibility.isBackorder ? (
                             <p className="status-estoque-detalhe sob-encomenda" style={{ display: 'inline-block', padding: '6px 12px', borderRadius: '999px', fontSize: '0.85rem', fontWeight: 'bold', backgroundColor: 'rgba(245, 158, 11, 0.15)', color: '#fbbf24', border: '1px solid rgba(245, 158, 11, 0.35)' }}>
-                                📦 Sob Encomenda{formattedAvailabilityDate ? ` · Previsão ${formattedAvailabilityDate}` : ''}
+                                📦 Sob Encomenda ({handlingTimeRange}){formattedAvailabilityDate ? ` · Previsão ${formattedAvailabilityDate}` : ''}
                             </p>
-                        ) : isProntaEntrega(product) ? (
+                        ) : eligibility.label === 'Pronta Entrega' ? (
                             <p className="status-estoque-detalhe em-estoque" style={{ display: 'inline-block', padding: '6px 12px', borderRadius: '999px', fontSize: '0.85rem', fontWeight: 'bold', backgroundColor: 'rgba(40, 167, 69, 0.15)', color: '#4ade80', border: '1px solid rgba(40, 167, 69, 0.3)' }}>
-                                ✓ Pronta Entrega
+                                ✓ Pronta Entrega ({handlingTimeRange})
                             </p>
                         ) : (
                             <p className="status-estoque-detalhe sob-encomenda" style={{ display: 'inline-block', padding: '6px 12px', borderRadius: '999px', fontSize: '0.85rem', fontWeight: 'bold', backgroundColor: 'rgba(245, 158, 11, 0.15)', color: '#fbbf24', border: '1px solid rgba(245, 158, 11, 0.35)' }}>
-                                📦 Sob Encomenda
+                                📦 Sob Encomenda ({handlingTimeRange})
                             </p>
                         )}
                         <SavingsBadge originalPrice={product.preco} promotionalPrice={hasStandardDiscount ? cardPrice : null} />
                     </div>
 
-                    {resolvedAvailability.availability !== 'out_of_stock' && (
+                    {eligibility.purchasable ? (
                         <p style={{ fontSize: '0.85rem', color: '#a1a1aa', margin: '0 0 14px 0' }}>
                             Prazo de despacho: <strong style={{ color: '#e4e4e7' }}>{handlingTimeLabel}</strong>
-                            {formattedAvailabilityDate && (resolvedAvailability.availability === 'preorder' || resolvedAvailability.availability === 'backorder')
+                            {formattedAvailabilityDate && (eligibility.isPreorder || eligibility.isBackorder)
                                 ? ` · Disponível em ${formattedAvailabilityDate}`
                                 : ''}
                         </p>
-                    )}
+                    ) : eligibility.reason ? (
+                        <p style={{ fontSize: '0.85rem', color: '#fca5a5', margin: '0 0 14px 0' }}>
+                            {eligibility.reason}
+                        </p>
+                    ) : null}
 
                     <div className="produto-detalhe-preco" style={{ margin: '10px 0 25px 0' }}>
                         {hasStandardDiscount && (
@@ -825,46 +872,49 @@ export default function ProductPageContent({
                     )}
 
                     <div className="produto-detalhe-botoes" style={{ display: 'flex', flexDirection: 'column', gap: '15px' }}>
-                        {product.em_estoque ? (
-                            <button
-                                className="btn btn-adicionar"
-                                onClick={addToCart}
-                                style={{ padding: '18px', fontSize: '1.2rem', fontWeight: '900', borderRadius: '12px', textTransform: 'uppercase', letterSpacing: '1px', boxShadow: '0 10px 24px rgba(255, 107, 0, 0.18)', transition: 'transform 0.2s', border: '1px solid rgba(255,255,255,0.12)', background: 'linear-gradient(135deg, rgba(255,165,0,0.95), rgba(255,140,0,0.9))', color: '#111', backdropFilter: 'blur(10px)' }}
-                            >
-                                Adicionar ao Carrinho
-                            </button>
+                        {eligibility.purchasable ? (
+                            <>
+                                <button
+                                    className="btn btn-adicionar"
+                                    onClick={addToCart}
+                                    style={{ padding: '18px', fontSize: '1.2rem', fontWeight: '900', borderRadius: '12px', textTransform: 'uppercase', letterSpacing: '1px', boxShadow: '0 10px 24px rgba(255, 107, 0, 0.18)', transition: 'transform 0.2s', border: '1px solid rgba(255,255,255,0.12)', background: 'linear-gradient(135deg, rgba(255,165,0,0.95), rgba(255,140,0,0.9))', color: '#111', backdropFilter: 'blur(10px)' }}
+                                >
+                                    Adicionar ao Carrinho
+                                </button>
+
+                                <button
+                                    className="btn btn-secundario"
+                                    onClick={() => setShowPurchaseModal(true)}
+                                    style={{ padding: '16px', fontSize: '1.05rem', background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.16)', color: '#fff', borderRadius: '12px', fontWeight: 'bold', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px', backdropFilter: 'blur(10px)' }}
+                                >
+                                    Comprar Rápido via WhatsApp
+                                </button>
+                            </>
                         ) : (
                             <button
                                 className="btn btn-avise-me"
-                                onClick={() => window.open(buildWhatsAppUrl(`Olá, gostaria de ser avisado quando o produto *${product.nome}* estiver disponível novamente.`), '_blank')}
+                                onClick={() => window.open(buildWhatsAppUrl(`Olá, gostaria de ser avisado quando o produto *${product.nome}* estiver disponível para compra.`), '_blank')}
                                 style={{ backgroundColor: '#444', color: 'white', width: '100%', padding: '18px', border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 'bold', fontSize: '1.1rem' }}
                             >
                                 Avise-me quando chegar
                             </button>
                         )}
-
-                        <button
-                            className="btn btn-secundario"
-                            onClick={() => setShowPurchaseModal(true)}
-                            disabled={!product.em_estoque}
-                            style={{ padding: '16px', fontSize: '1.05rem', background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.16)', color: '#fff', borderRadius: '12px', fontWeight: 'bold', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px', backdropFilter: 'blur(10px)' }}
-                        >
-                            Comprar Rápido via WhatsApp
-                        </button>
                     </div>
 
                     <ShippingEstimator productId={product.id} />
 
                     <div style={{ marginTop: '16px', padding: '14px 16px', borderRadius: '10px', background: 'linear-gradient(135deg, rgba(255, 107, 0, 0.12) 0%, rgba(255, 107, 0, 0.06) 100%)', border: '1px solid rgba(255, 107, 0, 0.25)' }}>
-                        <div style={{ fontWeight: 800, color: 'white', marginBottom: '6px' }}>Compra rápida e segura</div>
+                        <div style={{ fontWeight: 800, color: 'white', marginBottom: '6px' }}>
+                            {eligibility.purchasable ? 'Compra rápida e segura' : 'Produto indisponível no momento'}
+                        </div>
                         <div style={{ color: '#ffd2ae', fontSize: '0.92rem', lineHeight: 1.6 }}>
-                            {resolvedAvailability.availability === 'out_of_stock'
-                                ? 'Produto temporariamente esgotado. Clique em "Avise-me quando chegar" para ser avisado no WhatsApp assim que retornar.'
-                                : resolvedAvailability.availability === 'preorder'
+                            {!eligibility.purchasable
+                                ? `${eligibility.reason || 'Produto indisponível no momento.'} Clique em "Avise-me quando chegar" para ser avisado no WhatsApp assim que estiver disponível.`
+                                : eligibility.isPreorder
                                     ? `Pré-venda com ${handlingTimeLabel}${formattedAvailabilityDate ? ` (envio previsto a partir de ${formattedAvailabilityDate})` : ''}, pagamento confiável e atendimento direto no WhatsApp.`
-                                    : resolvedAvailability.availability === 'backorder'
+                                    : eligibility.isBackorder
                                         ? `Produção sob encomenda com ${handlingTimeLabel}${formattedAvailabilityDate ? ` (previsão ${formattedAvailabilityDate})` : ''}, envio seguro para todo o Brasil e atendimento direto no WhatsApp.`
-                                        : isProntaEntrega(product)
+                                        : eligibility.label === 'Pronta Entrega'
                                             ? `Pronta entrega com ${handlingTimeLabel}, envio rápido, pagamento confiável e atendimento direto no WhatsApp para você comprar com mais praticidade.`
                                             : `Produção sob encomenda com ${handlingTimeLabel}, envio seguro para todo o Brasil, pagamento confiável e atendimento direto no WhatsApp.`}
                         </div>
@@ -988,7 +1038,7 @@ export default function ProductPageContent({
                 />
             )}
 
-            {product && <StickyCTA product={product} isPromo={isPromo} />}
+            {product && eligibility.purchasable && <StickyCTA product={product} isPromo={isPromo} />}
 
             <style dangerouslySetInnerHTML={{
                 __html: `

@@ -116,22 +116,80 @@ test('preserves exact <g:id>35</g:id> when no item_group_id expansion is configu
     assert.doesNotMatch(feed.xml, /<g:item_group_id>/);
 });
 
-test('expands structured variants when item_group_id is set and variants has multiple options', () => {
+test('preserves single <g:id>42</g:id> by default even when item_group_id and variants are configured', () => {
     const shirtProduct = createBaseProduct({
         id: 42,
         nome: 'Camisa de Soldador Gringa Style Retardante a Chamas',
         slug: 'camisa-de-soldador-gringa-style',
         categoriaNome: 'Vestuário',
         item_group_id: 'GS-CAMISA-42',
+        gtin: '7891000315507',
+        mpn: 'GS-042',
         gender: 'male',
         age_group: 'adult',
         color: 'Preto',
         variants: { tipo: 'Tamanho', opcoes: ['P', 'M', 'G'] },
     });
 
+    const singleItemXml = buildGoogleMerchantItemXml(shirtProduct, {
+        siteUrl: SITE_URL,
+        now: FIXED_NOW,
+    });
+    assert.ok(singleItemXml);
+    assert.match(singleItemXml, /<g:id>42<\/g:id>/);
+    assert.doesNotMatch(singleItemXml, /<g:id>42-p<\/g:id>/);
+
+    const feedDefault = buildGoogleMerchantFeedXml([shirtProduct], {
+        siteUrl: SITE_URL,
+        now: FIXED_NOW,
+    });
+    assert.equal(feedDefault.itemCount, 1);
+    assert.match(feedDefault.xml, /<g:id>42<\/g:id>/);
+    assert.match(feedDefault.xml, /<g:item_group_id>GS-CAMISA-42<\/g:item_group_id>/);
+    assert.match(feedDefault.xml, /<g:gtin>7891000315507<\/g:gtin>/);
+    assert.match(feedDefault.xml, /<g:mpn>GS-042<\/g:mpn>/);
+    assert.doesNotMatch(feedDefault.xml, /<g:id>42-p<\/g:id>/);
+
+    const feedExplicitFalse = buildGoogleMerchantFeedXml([shirtProduct], {
+        siteUrl: SITE_URL,
+        now: FIXED_NOW,
+        expandVariants: false,
+    });
+    assert.equal(feedExplicitFalse.itemCount, 1);
+    assert.match(feedExplicitFalse.xml, /<g:id>42<\/g:id>/);
+});
+
+test('expands structured variants when expandVariants=true, item_group_id is set and variants has multiple options, omitting parent gtin/mpn', () => {
+    const shirtProduct = createBaseProduct({
+        id: 42,
+        nome: 'Camisa de Soldador Gringa Style Retardante a Chamas',
+        slug: 'camisa-de-soldador-gringa-style',
+        categoriaNome: 'Vestuário',
+        item_group_id: 'GS-CAMISA-42',
+        gtin: '7891000315507',
+        mpn: 'GS-042',
+        gender: 'male',
+        age_group: 'adult',
+        color: 'Preto',
+        variants: { tipo: 'Tamanho', opcoes: ['P', 'M', 'G'] },
+    });
+
+    const expandedItemXml = buildGoogleMerchantItemXml(shirtProduct, {
+        siteUrl: SITE_URL,
+        now: FIXED_NOW,
+        expandVariants: true,
+    });
+    assert.ok(expandedItemXml);
+    assert.match(expandedItemXml, /<g:id>42-p<\/g:id>/);
+    assert.match(expandedItemXml, /<g:id>42-m<\/g:id>/);
+    assert.match(expandedItemXml, /<g:id>42-g<\/g:id>/);
+    assert.doesNotMatch(expandedItemXml, /<g:gtin>/);
+    assert.doesNotMatch(expandedItemXml, /<g:mpn>/);
+
     const feed = buildGoogleMerchantFeedXml([shirtProduct], {
         siteUrl: SITE_URL,
         now: FIXED_NOW,
+        expandVariants: true,
     });
 
     assert.equal(feed.itemCount, 3);
@@ -144,6 +202,8 @@ test('expands structured variants when item_group_id is set and variants has mul
     assert.match(feed.xml, /<g:size>P<\/g:size>/);
     assert.match(feed.xml, /<g:size>M<\/g:size>/);
     assert.match(feed.xml, /<g:size>G<\/g:size>/);
+    assert.doesNotMatch(feed.xml, /<g:gtin>/);
+    assert.doesNotMatch(feed.xml, /<g:mpn>/);
 });
 
 test('merchant_image_url priority, video filtering and dead legacy Supabase URL rejection', () => {

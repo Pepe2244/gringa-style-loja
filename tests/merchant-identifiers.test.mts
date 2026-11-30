@@ -105,7 +105,7 @@ test('third-party resale emits brand, gtin, mpn and identifier_exists=yes', () =
     assert.match(xml, /<g:identifier_exists>yes<\/g:identifier_exists>/);
 });
 
-test('legacy product without brand, gtin or mpn never fabricates identifiers and emits identifier_exists=no', () => {
+test('unverified legacy product without brand, gtin, mpn or identifier_exists resolves null, omits tag and flags UNVERIFIED_IDENTIFIERS', () => {
     const product = createBaseProduct({
         brand: null,
         marca: null,
@@ -120,18 +120,47 @@ test('legacy product without brand, gtin or mpn never fabricates identifiers and
     assert.equal(resolvedIds.brand, null);
     assert.equal(resolvedIds.gtin, null);
     assert.equal(resolvedIds.mpn, null);
-    assert.equal(resolvedIds.identifierExists, 'no');
+    assert.equal(resolvedIds.identifierExists, null);
     assert.equal(resolvedIds.inconsistentIdentifiers, false);
 
     const diagnostic = validateMerchantProduct(product, { now: FIXED_NOW });
     assert.equal(diagnostic.eligibleForFeed, true);
     assert.equal(diagnostic.errors.length, 0);
     assert.ok(diagnostic.warnings.some((issue) => issue.code === 'MISSING_BRAND'));
+    assert.ok(diagnostic.warnings.some((issue) => issue.code === 'UNVERIFIED_IDENTIFIERS'));
+
+    const xml = buildGoogleMerchantItemXml(product, { now: FIXED_NOW });
+    assert.ok(xml);
+    assert.doesNotMatch(xml, /<g:identifier_exists>/);
+    assert.doesNotMatch(xml, /<g:brand>/);
+    assert.doesNotMatch(xml, /<g:gtin>/);
+    assert.doesNotMatch(xml, /<g:mpn>/);
+});
+
+test('explicit identifier_exists=false emits <g:identifier_exists>no</g:identifier_exists> without UNVERIFIED_IDENTIFIERS warning', () => {
+    const product = createBaseProduct({
+        brand: 'Gringa Style',
+        gtin: null,
+        mpn: null,
+        identifier_exists: false,
+        shipping_label: 'gringa_padrao',
+    });
+
+    const resolvedIds = resolveMerchantIdentifiers(product);
+    assert.equal(resolvedIds.identifierExists, 'no');
+    assert.equal(resolvedIds.inconsistentIdentifiers, false);
+
+    const diagnostic = validateMerchantProduct(product, { now: FIXED_NOW });
+    assert.equal(diagnostic.eligibleForFeed, true);
+    assert.equal(diagnostic.errors.length, 0);
+    assert.equal(
+        diagnostic.warnings.some((issue) => issue.code === 'UNVERIFIED_IDENTIFIERS'),
+        false
+    );
 
     const xml = buildGoogleMerchantItemXml(product, { now: FIXED_NOW });
     assert.ok(xml);
     assert.match(xml, /<g:identifier_exists>no<\/g:identifier_exists>/);
-    assert.doesNotMatch(xml, /<g:brand>/);
     assert.doesNotMatch(xml, /<g:gtin>/);
     assert.doesNotMatch(xml, /<g:mpn>/);
 });

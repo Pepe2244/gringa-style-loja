@@ -10,7 +10,6 @@ import {
     type MerchantProductInput,
 } from '../lib/merchant.ts';
 import { buildGoogleMerchantItemXml } from '../lib/merchant-xml.ts';
-import { getNationalFallback } from '../lib/shipping-rates.ts';
 
 const FIXED_NOW = Date.parse('2026-11-15T12:00:00Z');
 
@@ -221,7 +220,7 @@ test('availability rules: em_estoque=false forces out_of_stock, detects INCONSIS
     assert.equal(buildGoogleMerchantItemXml(preorderMissingDate, { now: FIXED_NOW }), null);
 });
 
-test('logistics: handling time, INVALID_HANDLING_TIME, shipping_weight, shipping_label and weight-scaled fallback shipping', () => {
+test('logistics: handling time, INVALID_HANDLING_TIME, shipping_weight, shipping_label and MISSING_SHIPPING_LABEL warning', () => {
     // Custom handling time + explicit weight + no shipping_label
     const customHandling = createBaseProduct({
         min_handling_time: 2,
@@ -234,26 +233,35 @@ test('logistics: handling time, INVALID_HANDLING_TIME, shipping_weight, shipping
     assert.equal(handling.maxHandlingTime, 4);
     assert.equal(handling.invalidHandlingTime, false);
 
-    const shippingLight = resolveMerchantShipping(createBaseProduct({ weight: 0.5 }));
     const shippingHeavy = resolveMerchantShipping(customHandling);
-    const expectedHeavyPac = Number(getNationalFallback('', 5)[0].price);
     assert.equal(shippingHeavy.shippingWeightKg, 5);
-    assert.equal(shippingHeavy.estimatedShippingPrice, expectedHeavyPac);
-    assert.ok(shippingHeavy.estimatedShippingPrice > shippingLight.estimatedShippingPrice);
+    assert.equal(shippingHeavy.effectiveWeightKg, 5);
+    assert.equal(shippingHeavy.shippingLabel, null);
+    assert.equal(shippingHeavy.usesMerchantShippingPolicy, true);
+
+    const diagMissingLabel = validateMerchantProduct(customHandling, { now: FIXED_NOW });
+    assert.equal(diagMissingLabel.eligibleForFeed, true);
+    assert.ok(diagMissingLabel.warnings.some((issue) => issue.code === 'MISSING_SHIPPING_LABEL'));
 
     const xmlHeavy = buildGoogleMerchantItemXml(customHandling, { now: FIXED_NOW });
     assert.ok(xmlHeavy);
     assert.match(xmlHeavy, /<g:min_handling_time>2<\/g:min_handling_time>/);
     assert.match(xmlHeavy, /<g:max_handling_time>4<\/g:max_handling_time>/);
     assert.match(xmlHeavy, /<g:shipping_weight>5\.000 kg<\/g:shipping_weight>/);
-    assert.match(xmlHeavy, new RegExp(`<g:price>${expectedHeavyPac.toFixed(2)} BRL</g:price>`));
     assert.doesNotMatch(xmlHeavy, /<g:shipping_label>/);
+    assert.doesNotMatch(xmlHeavy, /<g:shipping>/);
 
-    // shipping_label suppresses <g:shipping>
+    // Explicit shipping_label suppresses MISSING_SHIPPING_LABEL and omits <g:shipping>
     const withShippingLabel = createBaseProduct({
         weight: 1.5,
         shipping_label: 'frete_gratis_sul_sudeste',
     });
+    const diagWithLabel = validateMerchantProduct(withShippingLabel, { now: FIXED_NOW });
+    assert.equal(
+        diagWithLabel.warnings.some((issue) => issue.code === 'MISSING_SHIPPING_LABEL'),
+        false
+    );
+
     const xmlLabel = buildGoogleMerchantItemXml(withShippingLabel, { now: FIXED_NOW });
     assert.ok(xmlLabel);
     assert.match(xmlLabel, /<g:shipping_weight>1\.500 kg<\/g:shipping_weight>/);
