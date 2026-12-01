@@ -68,6 +68,9 @@ interface ShippingProductWeightRow {
     id: number;
     nome: string | null;
     weight?: number | null;
+    shipping_length?: number | null;
+    shipping_width?: number | null;
+    shipping_height?: number | null;
 }
 
 function isColumnMissingError(error: unknown): boolean {
@@ -87,10 +90,29 @@ function resolveProductWeightKg(product?: { nome?: string | null; weight?: numbe
     return estimateItemWeightKg(product?.nome || '');
 }
 
+function getValidProductDimensions(
+    product?: Pick<ShippingProductWeightRow, 'shipping_length' | 'shipping_width' | 'shipping_height'> | null
+): { length: number; width: number; height: number } | null {
+    const length = Number(product?.shipping_length);
+    const width = Number(product?.shipping_width);
+    const height = Number(product?.shipping_height);
+    if (
+        Number.isFinite(length) &&
+        length > 0 &&
+        Number.isFinite(width) &&
+        width > 0 &&
+        Number.isFinite(height) &&
+        height > 0
+    ) {
+        return { length, width, height };
+    }
+    return null;
+}
+
 async function fetchProductsWeightByIds(ids: number[]): Promise<ShippingProductWeightRow[]> {
     const primary = await supabase
         .from('produtos')
-        .select('id, nome, weight')
+        .select('id, nome, weight, shipping_length, shipping_width, shipping_height')
         .in('id', ids);
 
     if (!primary.error) {
@@ -98,13 +120,26 @@ async function fetchProductsWeightByIds(ids: number[]): Promise<ShippingProductW
     }
 
     if (isColumnMissingError(primary.error)) {
-        const fallback = await supabase
+        const secondary = await supabase
             .from('produtos')
-            .select('id, nome')
+            .select('id, nome, weight')
             .in('id', ids);
 
-        if (fallback.error) throw fallback.error;
-        return (fallback.data as ShippingProductWeightRow[] | null) || [];
+        if (!secondary.error) {
+            return (secondary.data as ShippingProductWeightRow[] | null) || [];
+        }
+
+        if (isColumnMissingError(secondary.error)) {
+            const fallback = await supabase
+                .from('produtos')
+                .select('id, nome')
+                .in('id', ids);
+
+            if (fallback.error) throw fallback.error;
+            return (fallback.data as ShippingProductWeightRow[] | null) || [];
+        }
+
+        throw secondary.error;
     }
 
     throw primary.error;
@@ -113,7 +148,7 @@ async function fetchProductsWeightByIds(ids: number[]): Promise<ShippingProductW
 async function fetchProductWeightById(id: number): Promise<ShippingProductWeightRow | null> {
     const primary = await supabase
         .from('produtos')
-        .select('id, nome, weight')
+        .select('id, nome, weight, shipping_length, shipping_width, shipping_height')
         .eq('id', id)
         .maybeSingle();
 
@@ -122,14 +157,28 @@ async function fetchProductWeightById(id: number): Promise<ShippingProductWeight
     }
 
     if (isColumnMissingError(primary.error)) {
-        const fallback = await supabase
+        const secondary = await supabase
             .from('produtos')
-            .select('id, nome')
+            .select('id, nome, weight')
             .eq('id', id)
             .maybeSingle();
 
-        if (fallback.error) throw fallback.error;
-        return (fallback.data as ShippingProductWeightRow | null) ?? null;
+        if (!secondary.error) {
+            return (secondary.data as ShippingProductWeightRow | null) ?? null;
+        }
+
+        if (isColumnMissingError(secondary.error)) {
+            const fallback = await supabase
+                .from('produtos')
+                .select('id, nome')
+                .eq('id', id)
+                .maybeSingle();
+
+            if (fallback.error) throw fallback.error;
+            return (fallback.data as ShippingProductWeightRow | null) ?? null;
+        }
+
+        throw secondary.error;
     }
 
     throw primary.error;
@@ -138,6 +187,10 @@ async function fetchProductWeightById(id: number): Promise<ShippingProductWeight
 async function computePackage(input: ShippingQuoteInput) {
     let isMask = false;
     let totalCalculatedWeight = 0;
+    let allItemsHaveRealDimensions = false;
+    let maxLengthCm = 0;
+    let maxWidthCm = 0;
+    let totalHeightCm = 0;
 
     if (Array.isArray(input.items) && input.items.length > 0) {
         const validItems = input.items.filter(
@@ -159,12 +212,23 @@ async function computePackage(input: ShippingQuoteInput) {
             }
 
             const productMap = new Map(products.map(p => [p.id, p]));
+            allItemsHaveRealDimensions = true;
+
             for (const item of validItems) {
                 const prod = productMap.get(item.produto_id);
                 const name = prod?.nome || '';
                 if (isMaskName(name)) isMask = true;
                 const qty = Math.max(1, Math.min(99, Number(item.quantidade) || 1));
                 totalCalculatedWeight += resolveProductWeightKg(prod) * qty;
+
+                const dims = getValidProductDimensions(prod);
+                if (!dims) {
+                    allItemsHaveRealDimensions = false;
+                } else {
+                    maxLengthCm = Math.max(maxLengthCm, dims.length);
+                    maxWidthCm = Math.max(maxWidthCm, dims.width);
+                    totalHeightCm += dims.height * qty;
+                }
             }
         }
     } else if (Array.isArray(input.product_ids) && input.product_ids.length > 0) {
@@ -178,9 +242,22 @@ async function computePackage(input: ShippingQuoteInput) {
                 throw error;
             }
 
-            for (const p of products) {
-                if (isMaskName(p.nome || '')) isMask = true;
+            const productMap = new Map(products.map(p => [p.id, p]));
+            allItemsHaveRealDimensions = products.length > 0;
+
+            for (const id of validIds) {
+                const p = productMap.get(id);
+                if (isMaskName(p?.nome || '')) isMask = true;
                 totalCalculatedWeight += resolveProductWeightKg(p);
+
+                const dims = getValidProductDimensions(p);
+                if (!dims) {
+                    allItemsHaveRealDimensions = false;
+                } else {
+                    maxLengthCm = Math.max(maxLengthCm, dims.length);
+                    maxWidthCm = Math.max(maxWidthCm, dims.width);
+                    totalHeightCm += dims.height;
+                }
             }
         }
     } else if (input.product_id != null) {
@@ -191,15 +268,33 @@ async function computePackage(input: ShippingQuoteInput) {
         if (!product) throw new ShippingInputError('Produto não encontrado.', 404);
         isMask = isMaskName(product.nome || '');
         totalCalculatedWeight = resolveProductWeightKg(product);
+
+        const dims = getValidProductDimensions(product);
+        if (dims) {
+            allItemsHaveRealDimensions = true;
+            maxLengthCm = dims.length;
+            maxWidthCm = dims.width;
+            totalHeightCm = dims.height;
+        }
     }
 
     const weight = Math.min(30.0, Math.max(0.30, totalCalculatedWeight || 0.80));
+    // Mínimos dos Correios para caixa (PAC/SEDEX): C 24cm, L 16cm, A 15cm (mínimo operacional adotado) e limite máximo 100cm.
+    const length = allItemsHaveRealDimensions
+        ? Math.min(100, Math.max(24, Math.round(maxLengthCm)))
+        : Math.min(60, Math.max(24, Math.round(20 + weight * 3)));
+    const height = allItemsHaveRealDimensions
+        ? Math.min(100, Math.max(15, Math.round(totalHeightCm)))
+        : Math.min(60, Math.max(15, Math.round(15 + weight * 2)));
+    const width = allItemsHaveRealDimensions
+        ? Math.min(100, Math.max(16, Math.round(maxWidthCm)))
+        : Math.min(60, Math.max(16, Math.round(15 + weight * 2)));
+
     return {
         weight,
-        // Mínimos dos Correios para caixa (PAC/SEDEX): C 24cm, L 16cm, A 4cm.
-        length: Math.min(60, Math.max(24, Math.round(20 + weight * 3))),
-        height: Math.min(60, Math.max(15, Math.round(15 + weight * 2))),
-        width: Math.min(60, Math.max(16, Math.round(15 + weight * 2))),
+        length,
+        height,
+        width,
         originCep: isMask ? MASKS_ORIGIN_CEP : ORIGIN_CEP,
     };
 }

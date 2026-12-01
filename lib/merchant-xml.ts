@@ -9,6 +9,8 @@ import {
     type MerchantProductDiagnostic,
     type MerchantProductInput,
     type MerchantValidationOptions,
+    type ShippingPolicyLookup,
+    type ShippingPolicyRecord,
 } from './merchant.ts';
 
 const INVALID_XML_CONTROL_CHARS = /[\x00-\x08\x0B\x0C\x0E-\x1F]/g;
@@ -142,8 +144,41 @@ function renderSingleItemXml(
         lines.push(`            <g:shipping_weight>${resolved.shippingWeightKg.toFixed(3)} kg</g:shipping_weight>`);
     }
 
+    if (!resolved.invalidDimensions) {
+        if (resolved.shippingLengthCm !== null) {
+            lines.push(`            <g:shipping_length>${resolved.shippingLengthCm.toFixed(2)} cm</g:shipping_length>`);
+        }
+        if (resolved.shippingWidthCm !== null) {
+            lines.push(`            <g:shipping_width>${resolved.shippingWidthCm.toFixed(2)} cm</g:shipping_width>`);
+        }
+        if (resolved.shippingHeightCm !== null) {
+            lines.push(`            <g:shipping_height>${resolved.shippingHeightCm.toFixed(2)} cm</g:shipping_height>`);
+        }
+    }
+
     if (resolved.shippingLabel) {
         lines.push(`            <g:shipping_label>${escapeXml(resolved.shippingLabel)}</g:shipping_label>`);
+    }
+
+    if (resolved.canEmitShippingDetails) {
+        const serviceLabel = resolved.shippingMode === 'free' ? 'Frete Grátis' : 'Frete Fixo';
+        lines.push(
+            '            <g:shipping>',
+            '                <g:country>BR</g:country>',
+            `                <g:service>${escapeXml(serviceLabel)}</g:service>`,
+            `                <g:price>${(resolved.shippingRate ?? 0).toFixed(2)} BRL</g:price>`
+        );
+        if (
+            resolved.hasCompleteTransitTime &&
+            resolved.minTransitTime !== null &&
+            resolved.maxTransitTime !== null
+        ) {
+            lines.push(
+                `                <g:min_transit_time>${resolved.minTransitTime}</g:min_transit_time>`,
+                `                <g:max_transit_time>${resolved.maxTransitTime}</g:max_transit_time>`
+            );
+        }
+        lines.push('            </g:shipping>');
     }
 
     const itemColor = overrides.color ?? resolved.color;
@@ -247,6 +282,16 @@ export function buildGoogleMerchantItemXml(
     return rendered ? rendered.xml : null;
 }
 
+export interface MerchantFeedXmlOptions {
+    siteUrl?: string;
+    activeCampaign?: ActiveCampaignForPricing | null;
+    shippingPolicy?: ShippingPolicyRecord | null;
+    shippingPoliciesById?: ShippingPolicyLookup;
+    shippingPoliciesByLabel?: ShippingPolicyLookup;
+    now?: number;
+    expandVariants?: boolean;
+}
+
 export interface MerchantFeedXmlResult {
     xml: string;
     diagnostic: MerchantCatalogDiagnostic;
@@ -258,18 +303,16 @@ export interface MerchantFeedXmlResult {
  */
 export function buildGoogleMerchantFeedXml(
     products: MerchantProductInput[],
-    options?: {
-        siteUrl?: string;
-        activeCampaign?: ActiveCampaignForPricing | null;
-        now?: number;
-        expandVariants?: boolean;
-    }
+    options?: MerchantFeedXmlOptions
 ): MerchantFeedXmlResult {
     const siteUrl = (options?.siteUrl || siteConfig.appUrl).trim().replace(/\/+$/, '');
     const expandVariants = options?.expandVariants === true;
     const diagnostic = validateMerchantCatalog(products, {
         siteUrl,
         activeCampaign: options?.activeCampaign,
+        shippingPolicy: options?.shippingPolicy,
+        shippingPoliciesById: options?.shippingPoliciesById,
+        shippingPoliciesByLabel: options?.shippingPoliciesByLabel,
         now: options?.now,
     });
 

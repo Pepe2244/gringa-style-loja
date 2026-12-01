@@ -22,6 +22,9 @@ function createHealthyProduct(overrides: Partial<MerchantProductInput> = {}): Me
         mpn: 'SF-NEON-01',
         shipping_label: 'gringa_padrao',
         weight: 0.25,
+        shipping_length: 18,
+        shipping_width: 12,
+        shipping_height: 8,
         merchant_enabled: true,
         ...overrides,
     };
@@ -112,7 +115,7 @@ test('quality and completeness warnings are detected accurately', () => {
         false
     );
 
-    // MISSING_BRAND, MISSING_CATEGORY, INCOMPLETE_VARIANTS, MISSING_WEIGHT, MISSING_SHIPPING_LABEL, UNVERIFIED_IDENTIFIERS
+    // MISSING_BRAND, MISSING_CATEGORY, INCOMPLETE_VARIANTS, MISSING_WEIGHT, MISSING_DIMENSIONS, MISSING_SHIPPING_LABEL, UNVERIFIED_IDENTIFIERS
     const multiWarningProduct = createHealthyProduct({
         id: 70,
         brand: null,
@@ -129,6 +132,9 @@ test('quality and completeness warnings are detected accurately', () => {
         item_group_id: null,
         shipping_label: null,
         weight: null,
+        shipping_length: null,
+        shipping_width: null,
+        shipping_height: null,
     });
     const diagMulti = validateMerchantProduct(multiWarningProduct, { now: FIXED_NOW });
     const warningCodes = new Set(diagMulti.warnings.map((issue) => issue.code));
@@ -136,8 +142,18 @@ test('quality and completeness warnings are detected accurately', () => {
     assert.ok(warningCodes.has('MISSING_CATEGORY'));
     assert.ok(warningCodes.has('INCOMPLETE_VARIANTS'));
     assert.ok(warningCodes.has('MISSING_WEIGHT'));
+    assert.ok(warningCodes.has('MISSING_DIMENSIONS'));
     assert.ok(warningCodes.has('MISSING_SHIPPING_LABEL'));
     assert.ok(warningCodes.has('UNVERIFIED_IDENTIFIERS'));
+
+    // Partial dimensions (missing height) also flags MISSING_DIMENSIONS
+    const partialDimensionsProduct = createHealthyProduct({
+        id: 71,
+        shipping_height: null,
+    });
+    const diagPartialDims = validateMerchantProduct(partialDimensionsProduct, { now: FIXED_NOW });
+    assert.equal(diagPartialDims.status, 'warning');
+    assert.ok(diagPartialDims.warnings.some((issue) => issue.code === 'MISSING_DIMENSIONS'));
 });
 
 test('MerchantCatalogDiagnostic returns exact summary counts across valid, warning, error and disabled items', () => {
@@ -146,6 +162,9 @@ test('MerchantCatalogDiagnostic returns exact summary counts across valid, warni
         id: 2,
         brand: null,
         weight: null,
+        shipping_length: null,
+        shipping_width: null,
+        shipping_height: null,
         shipping_label: null,
     });
     const errorItem = createHealthyProduct({ id: 3, imagens: [], media_urls: [] });
@@ -167,6 +186,7 @@ test('MerchantCatalogDiagnostic returns exact summary counts across valid, warni
 
     assert.equal(catalog.issueCounts.MISSING_BRAND, 1);
     assert.equal(catalog.issueCounts.MISSING_WEIGHT, 1);
+    assert.equal(catalog.issueCounts.MISSING_DIMENSIONS, 1);
     assert.equal(catalog.issueCounts.MISSING_SHIPPING_LABEL, 1);
     assert.equal(catalog.issueCounts.UNVERIFIED_IDENTIFIERS, 1);
     assert.equal(catalog.issueCounts.MISSING_MAIN_IMAGE, 1);

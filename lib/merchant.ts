@@ -23,6 +23,68 @@ export type MerchantGender = (typeof MERCHANT_GENDERS)[number];
 export const MERCHANT_AGE_GROUPS = ['newborn', 'infant', 'toddler', 'kids', 'adult'] as const;
 export type MerchantAgeGroup = (typeof MERCHANT_AGE_GROUPS)[number];
 
+export const MERCHANT_SHIPPING_MODES = ['manual', 'fixed', 'free', 'calculated'] as const;
+export type MerchantShippingMode = (typeof MERCHANT_SHIPPING_MODES)[number];
+
+export const BRAZIL_SHIPPING_REGIONS = ['SP', 'Sudeste', 'Sul', 'Centro-Oeste', 'Nordeste', 'Norte'] as const;
+export type BrazilShippingRegion = (typeof BRAZIL_SHIPPING_REGIONS)[number];
+
+export const MERCHANT_LOGISTICS_GROUPS = {
+    mascaras: {
+        key: 'mascaras',
+        label: 'Máscaras',
+        description: 'Máscaras personalizadas e caldeira',
+    },
+    vestuario: {
+        key: 'vestuario',
+        label: 'Vestuário e bonés',
+        description: 'Camisetas, camisas e bonés',
+    },
+    acessorios: {
+        key: 'acessorios',
+        label: 'Acessórios',
+        description: 'Cabos, carneiras, óculos e mochilas',
+    },
+    equipamentos_tig: {
+        key: 'equipamentos_tig',
+        label: 'Equipamentos TIG',
+        description: 'Tochas e consumíveis',
+    },
+    lentes: {
+        key: 'lentes',
+        label: 'Lentes',
+        description: 'Lentes passivas e automáticas',
+    },
+    calcados: {
+        key: 'calcados',
+        label: 'Calçados',
+        description: 'Botas',
+    },
+} as const;
+
+export type MerchantLogisticsGroup = keyof typeof MERCHANT_LOGISTICS_GROUPS;
+
+export interface ShippingPolicyRegionalRate {
+    region: BrazilShippingRegion | string;
+    rate: number | null;
+    min_transit_time: number | null;
+    max_transit_time: number | null;
+    notes?: string | null;
+}
+
+export interface ShippingPolicyRecord {
+    id: string;
+    name: string;
+    shipping_label: string;
+    shipping_mode: MerchantShippingMode;
+    default_rate: number | null;
+    default_min_transit_time: number | null;
+    default_max_transit_time: number | null;
+    regional_rates?: ShippingPolicyRegionalRate[] | null;
+    notes?: string | null;
+    active?: boolean;
+}
+
 export const MERCHANT_COLUMNS = [
     'brand',
     'gtin',
@@ -41,6 +103,14 @@ export const MERCHANT_COLUMNS = [
     'min_handling_time',
     'max_handling_time',
     'shipping_label',
+    'shipping_mode',
+    'shipping_rate',
+    'shipping_length',
+    'shipping_width',
+    'shipping_height',
+    'min_transit_time',
+    'max_transit_time',
+    'shipping_policy_id',
     'color',
     'size',
     'gender',
@@ -63,6 +133,7 @@ export const INTERNAL_MERCHANT_ONLY_COLUMNS = [
     'merchant_description',
     'merchant_enabled',
     'shipping_label',
+    'shipping_policy_id',
     'custom_label_0',
     'custom_label_1',
     'custom_label_2',
@@ -71,7 +142,7 @@ export const INTERNAL_MERCHANT_ONLY_COLUMNS = [
 ] as const;
 
 export const PUBLIC_PRODUCT_COLUMNS =
-    'id, created_at, updated_at, nome, slug, descricao, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, categoria_id, tags, em_estoque, imagens, media_urls, video, variants, produtos_relacionados_ids, brand, gtin, mpn, identifier_exists, condition, manufacturer, google_product_category, product_type, merchant_image_url, availability, availability_date, min_handling_time, max_handling_time, color, size, gender, age_group, material, pattern, item_group_id, weight';
+    'id, created_at, updated_at, nome, slug, descricao, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, categoria_id, tags, em_estoque, imagens, media_urls, video, variants, produtos_relacionados_ids, brand, gtin, mpn, identifier_exists, condition, manufacturer, google_product_category, product_type, merchant_image_url, availability, availability_date, min_handling_time, max_handling_time, shipping_mode, shipping_rate, shipping_length, shipping_width, shipping_height, min_transit_time, max_transit_time, color, size, gender, age_group, material, pattern, item_group_id, weight';
 
 export const PUBLIC_PRODUCT_COLUMNS_LEGACY =
     'id, created_at, nome, slug, descricao, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, categoria_id, tags, em_estoque, imagens, media_urls, video, variants, produtos_relacionados_ids';
@@ -137,6 +208,14 @@ export interface MerchantProductInput {
     min_handling_time?: number | string | null;
     max_handling_time?: number | string | null;
     shipping_label?: string | null;
+    shipping_mode?: MerchantShippingMode | string | null;
+    shipping_rate?: number | string | null;
+    shipping_length?: number | string | null;
+    shipping_width?: number | string | null;
+    shipping_height?: number | string | null;
+    min_transit_time?: number | string | null;
+    max_transit_time?: number | string | null;
+    shipping_policy_id?: string | null;
     color?: string | null;
     size?: string | null;
     gender?: MerchantGender | string | null;
@@ -163,6 +242,9 @@ export type MerchantIssueCode =
     | 'MISSING_BACKORDER_DATE'
     | 'EXPIRED_AVAILABILITY_DATE'
     | 'INVALID_HANDLING_TIME'
+    | 'INVALID_SHIPPING_RATE'
+    | 'INVALID_TRANSIT_TIME'
+    | 'INVALID_DIMENSIONS'
     | 'INVALID_GTIN'
     | 'INCONSISTENT_IDENTIFIERS'
     | 'UNVERIFIED_IDENTIFIERS'
@@ -177,6 +259,7 @@ export type MerchantIssueCode =
     | 'INCOMPLETE_VARIANTS'
     | 'PIX_PRICE_DIFFERS_FROM_FEED'
     | 'MISSING_WEIGHT'
+    | 'MISSING_DIMENSIONS'
     | 'MISSING_SHIPPING_LABEL'
     | 'MERCHANT_DISABLED';
 
@@ -247,9 +330,23 @@ export interface ResolvedMerchantHandlingTime {
 }
 
 export interface ResolvedMerchantShipping {
+    shippingMode: MerchantShippingMode;
+    shippingRate: number | null;
     shippingLabel: string | null;
+    shippingPolicyId: string | null;
     shippingWeightKg: number | null;
     effectiveWeightKg: number;
+    shippingLengthCm: number | null;
+    shippingWidthCm: number | null;
+    shippingHeightCm: number | null;
+    hasDimensions: boolean;
+    invalidDimensions: boolean;
+    invalidShippingRate: boolean;
+    minTransitTime: number | null;
+    maxTransitTime: number | null;
+    invalidTransitTime: boolean;
+    hasCompleteTransitTime: boolean;
+    canEmitShippingDetails: boolean;
     usesMerchantShippingPolicy: true;
 }
 
@@ -296,9 +393,23 @@ export interface ResolvedMerchantOffer {
     minHandlingTime: number;
     maxHandlingTime: number;
     invalidHandlingTime: boolean;
+    shippingMode: MerchantShippingMode;
+    shippingRate: number | null;
     shippingLabel: string | null;
+    shippingPolicyId: string | null;
     shippingWeightKg: number | null;
     effectiveWeightKg: number;
+    shippingLengthCm: number | null;
+    shippingWidthCm: number | null;
+    shippingHeightCm: number | null;
+    hasDimensions: boolean;
+    invalidDimensions: boolean;
+    invalidShippingRate: boolean;
+    minTransitTime: number | null;
+    maxTransitTime: number | null;
+    invalidTransitTime: boolean;
+    hasCompleteTransitTime: boolean;
+    canEmitShippingDetails: boolean;
     usesMerchantShippingPolicy: true;
     color: string | null;
     size: string | null;
@@ -340,8 +451,18 @@ export interface MerchantCatalogDiagnostic {
 export interface MerchantValidationOptions {
     siteUrl?: string;
     activeCampaign?: ActiveCampaignForPricing | null;
+    shippingPolicy?: ShippingPolicyRecord | null;
     now?: number;
     duplicateId?: boolean;
+}
+
+export type ShippingPolicyLookup =
+    | Record<string, ShippingPolicyRecord>
+    | Map<string, ShippingPolicyRecord>;
+
+export interface MerchantCatalogValidationOptions extends Omit<MerchantValidationOptions, 'duplicateId'> {
+    shippingPoliciesById?: ShippingPolicyLookup;
+    shippingPoliciesByLabel?: ShippingPolicyLookup;
 }
 
 const HTML_ENTITY_MAP: Record<string, string> = {
@@ -905,25 +1026,185 @@ export function resolveMerchantHandlingTime(product: MerchantProductInput): Reso
     };
 }
 
+function hasExplicitValue(raw: unknown): boolean {
+    return raw !== undefined && raw !== null && String(raw).trim() !== '';
+}
+
+function parsePositiveDimensionCm(raw: unknown): { value: number | null; invalid: boolean } {
+    if (!hasExplicitValue(raw)) {
+        return { value: null, invalid: false };
+    }
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+        return { value: null, invalid: true };
+    }
+    return { value: Number(parsed.toFixed(2)), invalid: false };
+}
+
+function parseTransitBound(raw: unknown): { value: number | null; invalid: boolean } {
+    if (!hasExplicitValue(raw)) {
+        return { value: null, invalid: false };
+    }
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 365) {
+        return { value: null, invalid: true };
+    }
+    return { value: parsed, invalid: false };
+}
+
+function lookupShippingPolicy(
+    lookup: ShippingPolicyLookup | undefined,
+    key: string | null
+): ShippingPolicyRecord | null {
+    if (!lookup || !key) return null;
+    const found = lookup instanceof Map ? lookup.get(key) : lookup[key];
+    if (!found || found.active === false) return null;
+    return found;
+}
+
 /**
- * Resolve peso e shipping_label para vincular às políticas reais de frete no Google Merchant Center.
+ * Resolve o registro de política logística aplicável a um produto (ID primeiro, depois shipping_label, depois fallback).
  */
-export function resolveMerchantShipping(product: MerchantProductInput): ResolvedMerchantShipping {
-    const shippingLabel = cleanMerchantText(product.shipping_label) || null;
-    const hasWeight =
-        product.weight !== undefined &&
-        product.weight !== null &&
-        String(product.weight).trim() !== '';
+export function resolveProductShippingPolicy(
+    product: Pick<MerchantProductInput, 'shipping_policy_id' | 'shipping_label'>,
+    options?: Pick<MerchantCatalogValidationOptions, 'shippingPolicy' | 'shippingPoliciesById' | 'shippingPoliciesByLabel'>
+): ShippingPolicyRecord | null {
+    const policyId = cleanMerchantText(product.shipping_policy_id) || null;
+    const byId = lookupShippingPolicy(options?.shippingPoliciesById, policyId);
+    if (byId) return byId;
+
+    const label = cleanMerchantText(product.shipping_label) || null;
+    const byLabel = lookupShippingPolicy(options?.shippingPoliciesByLabel, label);
+    if (byLabel) return byLabel;
+
+    if (options?.shippingPolicy && options.shippingPolicy.active !== false) {
+        return options.shippingPolicy;
+    }
+
+    return null;
+}
+
+/**
+ * Resolve modalidade de frete, taxa condicional, peso, dimensões reais, trânsito e shipping_label.
+ */
+export function resolveMerchantShipping(
+    product: MerchantProductInput,
+    policy?: ShippingPolicyRecord | null
+): ResolvedMerchantShipping {
+    const activePolicy = policy && policy.active !== false ? policy : null;
+    const shippingPolicyId =
+        cleanMerchantText(product.shipping_policy_id) ||
+        (activePolicy?.id ? cleanMerchantText(activePolicy.id) || null : null);
+
+    const shippingMode =
+        normalizeOptionalEnum(product.shipping_mode, MERCHANT_SHIPPING_MODES) ??
+        normalizeOptionalEnum(activePolicy?.shipping_mode, MERCHANT_SHIPPING_MODES) ??
+        'manual';
+
+    const shippingLabel =
+        cleanMerchantText(product.shipping_label) ||
+        (activePolicy?.shipping_label ? cleanMerchantText(activePolicy.shipping_label) || null : null);
+
+    const hasWeight = hasExplicitValue(product.weight);
     const parsedWeight = hasWeight ? Number(product.weight) : NaN;
     const shippingWeightKg =
         Number.isFinite(parsedWeight) && parsedWeight > 0 ? Number(parsedWeight.toFixed(3)) : null;
 
     const effectiveWeightKg = shippingWeightKg ?? estimateItemWeightKg(product.nome || '');
 
+    const lengthParsed = parsePositiveDimensionCm(product.shipping_length);
+    const widthParsed = parsePositiveDimensionCm(product.shipping_width);
+    const heightParsed = parsePositiveDimensionCm(product.shipping_height);
+    const invalidDimensions = lengthParsed.invalid || widthParsed.invalid || heightParsed.invalid;
+    const shippingLengthCm = lengthParsed.value;
+    const shippingWidthCm = widthParsed.value;
+    const shippingHeightCm = heightParsed.value;
+    const hasDimensions = Boolean(shippingLengthCm && shippingWidthCm && shippingHeightCm);
+
+    let shippingRate: number | null = null;
+    let invalidShippingRate = false;
+
+    if (shippingMode === 'free') {
+        shippingRate = 0;
+        if (hasExplicitValue(product.shipping_rate)) {
+            const rawRate = Number(product.shipping_rate);
+            if (!Number.isFinite(rawRate) || rawRate < 0) {
+                invalidShippingRate = true;
+            }
+        }
+    } else if (shippingMode === 'fixed') {
+        const rawRateSource = hasExplicitValue(product.shipping_rate)
+            ? product.shipping_rate
+            : hasExplicitValue(activePolicy?.default_rate)
+              ? activePolicy?.default_rate
+              : null;
+
+        if (rawRateSource === null || rawRateSource === undefined) {
+            invalidShippingRate = true;
+        } else {
+            const parsedRate = Number(rawRateSource);
+            if (!Number.isFinite(parsedRate) || parsedRate < 0) {
+                invalidShippingRate = true;
+            } else {
+                shippingRate = roundCurrency(parsedRate);
+            }
+        }
+    } else {
+        shippingRate = null;
+        if (hasExplicitValue(product.shipping_rate)) {
+            const parsedRate = Number(product.shipping_rate);
+            if (!Number.isFinite(parsedRate) || parsedRate < 0) {
+                invalidShippingRate = true;
+            }
+        }
+    }
+
+    const rawMinTransit = hasExplicitValue(product.min_transit_time)
+        ? product.min_transit_time
+        : hasExplicitValue(activePolicy?.default_min_transit_time)
+          ? activePolicy?.default_min_transit_time
+          : null;
+    const rawMaxTransit = hasExplicitValue(product.max_transit_time)
+        ? product.max_transit_time
+        : hasExplicitValue(activePolicy?.default_max_transit_time)
+          ? activePolicy?.default_max_transit_time
+          : null;
+
+    const minTransitParsed = parseTransitBound(rawMinTransit);
+    const maxTransitParsed = parseTransitBound(rawMaxTransit);
+    const minTransitTime = minTransitParsed.value;
+    const maxTransitTime = maxTransitParsed.value;
+    const transitOrderInvalid =
+        minTransitTime !== null && maxTransitTime !== null && minTransitTime > maxTransitTime;
+    const invalidTransitTime = minTransitParsed.invalid || maxTransitParsed.invalid || transitOrderInvalid;
+    const hasCompleteTransitTime =
+        !invalidTransitTime &&
+        minTransitTime !== null &&
+        maxTransitTime !== null &&
+        minTransitTime <= maxTransitTime;
+
+    const canEmitShippingDetails =
+        !invalidShippingRate &&
+        (shippingMode === 'free' || (shippingMode === 'fixed' && shippingRate !== null && shippingRate >= 0));
+
     return {
+        shippingMode,
+        shippingRate,
         shippingLabel,
+        shippingPolicyId,
         shippingWeightKg,
         effectiveWeightKg,
+        shippingLengthCm,
+        shippingWidthCm,
+        shippingHeightCm,
+        hasDimensions,
+        invalidDimensions,
+        invalidShippingRate,
+        minTransitTime,
+        maxTransitTime,
+        invalidTransitTime,
+        hasCompleteTransitTime,
+        canEmitShippingDetails,
         usesMerchantShippingPolicy: true,
     };
 }
@@ -939,7 +1220,7 @@ function normalizeOptionalEnum<T extends string>(raw: unknown, allowed: readonly
  */
 export function resolveMerchantOffer(
     product: MerchantProductInput,
-    options?: Pick<MerchantValidationOptions, 'siteUrl' | 'activeCampaign' | 'now'>
+    options?: Pick<MerchantValidationOptions, 'siteUrl' | 'activeCampaign' | 'now' | 'shippingPolicy'>
 ): ResolvedMerchantOffer {
     const siteUrl = (options?.siteUrl || siteConfig.appUrl).trim().replace(/\/+$/, '');
     const now = options?.now ?? Date.now();
@@ -965,7 +1246,7 @@ export function resolveMerchantOffer(
 
     const identifiers = resolveMerchantIdentifiers(product);
     const handlingTime = resolveMerchantHandlingTime(product);
-    const shipping = resolveMerchantShipping(product);
+    const shipping = resolveMerchantShipping(product, options?.shippingPolicy);
 
     const color = cleanMerchantText(product.color) || null;
     const size = cleanMerchantText(product.size) || null;
@@ -1026,9 +1307,23 @@ export function resolveMerchantOffer(
         minHandlingTime: handlingTime.minHandlingTime,
         maxHandlingTime: handlingTime.maxHandlingTime,
         invalidHandlingTime: handlingTime.invalidHandlingTime,
+        shippingMode: shipping.shippingMode,
+        shippingRate: shipping.shippingRate,
         shippingLabel: shipping.shippingLabel,
+        shippingPolicyId: shipping.shippingPolicyId,
         shippingWeightKg: shipping.shippingWeightKg,
         effectiveWeightKg: shipping.effectiveWeightKg,
+        shippingLengthCm: shipping.shippingLengthCm,
+        shippingWidthCm: shipping.shippingWidthCm,
+        shippingHeightCm: shipping.shippingHeightCm,
+        hasDimensions: shipping.hasDimensions,
+        invalidDimensions: shipping.invalidDimensions,
+        invalidShippingRate: shipping.invalidShippingRate,
+        minTransitTime: shipping.minTransitTime,
+        maxTransitTime: shipping.maxTransitTime,
+        invalidTransitTime: shipping.invalidTransitTime,
+        hasCompleteTransitTime: shipping.hasCompleteTransitTime,
+        canEmitShippingDetails: shipping.canEmitShippingDetails,
         usesMerchantShippingPolicy: shipping.usesMerchantShippingPolicy,
         color,
         size,
@@ -1164,6 +1459,35 @@ export function validateMerchantProduct(
         });
     }
 
+    if (resolved.invalidShippingRate) {
+        issues.push({
+            code: 'INVALID_SHIPPING_RATE',
+            severity: 'error',
+            field: 'shipping_rate',
+            message:
+                'Valor de frete inválido para a modalidade configurada (frete fixo exige valor numérico >= 0; modalidades manuais/calculadas não aceitam valor negativo).',
+        });
+    }
+
+    if (resolved.invalidTransitTime) {
+        issues.push({
+            code: 'INVALID_TRANSIT_TIME',
+            severity: 'error',
+            field: 'min_transit_time',
+            message: 'Prazo de trânsito inválido (valores inteiros entre 0 e 365 dias, com mínimo <= máximo).',
+        });
+    }
+
+    if (resolved.invalidDimensions) {
+        issues.push({
+            code: 'INVALID_DIMENSIONS',
+            severity: 'error',
+            field: 'shipping_length',
+            message:
+                'Dimensões da embalagem inválidas (shipping_length, shipping_width e shipping_height devem ser maiores que zero em cm).',
+        });
+    }
+
     if (resolved.hasInvalidGtin) {
         issues.push({
             code: 'INVALID_GTIN',
@@ -1285,6 +1609,16 @@ export function validateMerchantProduct(
         });
     }
 
+    if (!resolved.hasDimensions) {
+        issues.push({
+            code: 'MISSING_DIMENSIONS',
+            severity: 'warning',
+            field: 'shipping_length',
+            message:
+                'Dimensões reais (shipping_length, shipping_width, shipping_height) não informadas; frete e feed permanecem sem cubagem real.',
+        });
+    }
+
     if (!resolved.shippingLabel) {
         issues.push({
             code: 'MISSING_SHIPPING_LABEL',
@@ -1339,7 +1673,7 @@ export function validateMerchantProduct(
  */
 export function validateMerchantCatalog(
     products: MerchantProductInput[],
-    options?: Omit<MerchantValidationOptions, 'duplicateId'>
+    options?: MerchantCatalogValidationOptions
 ): MerchantCatalogDiagnostic {
     const now = options?.now ?? Date.now();
     const seenIds = new Set<string>();
@@ -1357,8 +1691,11 @@ export function validateMerchantCatalog(
         const duplicateId = seenIds.has(idKey);
         seenIds.add(idKey);
 
+        const resolvedPolicy = resolveProductShippingPolicy(product, options);
+
         const diagnostic = validateMerchantProduct(product, {
             ...options,
+            shippingPolicy: resolvedPolicy,
             now,
             duplicateId,
         });

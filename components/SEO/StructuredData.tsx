@@ -1,13 +1,15 @@
 import React from 'react';
 import { siteConfig } from '@/lib/site-config';
 import { getCanonicalProductSlug } from '@/utils/slugify';
-import { isProductPromoActive, type ActiveCampaignForPricing } from '@/lib/checkout-pricing';
+import { type ActiveCampaignForPricing } from '@/lib/checkout-pricing';
 import {
-  cleanMerchantText,
-  resolveMerchantOffer,
   type MerchantProductInput,
-  type ResolvedMerchantOffer,
+  type ShippingPolicyRecord,
 } from '@/lib/merchant';
+import {
+  buildProductJsonLd as buildMerchantProductJsonLd,
+  type MerchantSchemaProductInput,
+} from '@/lib/merchant-schema';
 
 /**
  * MOTOR DE DADOS ESTRUTURADOS - GRINGA STYLE
@@ -185,44 +187,6 @@ export const OrganizationSchema = () => {
   );
 };
 
-const DEFAULT_VALID_FROM = '2026-01-01';
-const DEFAULT_PRICE_VALID_UNTIL = '2027-12-31';
-
-const formatUtcDate = (date: Date): string => date.toISOString().split('T')[0];
-
-const resolveOfferDates = (dateInput?: string | null): { validFrom: string; priceValidUntil: string } => {
-  if (!dateInput) {
-    return {
-      validFrom: DEFAULT_VALID_FROM,
-      priceValidUntil: DEFAULT_PRICE_VALID_UNTIL,
-    };
-  }
-
-  const parsed = new Date(dateInput);
-  if (Number.isNaN(parsed.getTime())) {
-    return {
-      validFrom: DEFAULT_VALID_FROM,
-      priceValidUntil: DEFAULT_PRICE_VALID_UNTIL,
-    };
-  }
-
-  const validFrom = formatUtcDate(parsed);
-  const until = new Date(Date.UTC(parsed.getUTCFullYear() + 1, parsed.getUTCMonth(), parsed.getUTCDate()));
-  const untilStr = formatUtcDate(until);
-
-  return {
-    validFrom,
-    priceValidUntil: untilStr < DEFAULT_PRICE_VALID_UNTIL ? DEFAULT_PRICE_VALID_UNTIL : untilStr,
-  };
-};
-
-const resolveFutureUtcDate = (dateInput?: string | null, now = Date.now()): string | null => {
-  if (!dateInput) return null;
-  const parsed = new Date(dateInput);
-  if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= now) return null;
-  return formatUtcDate(parsed);
-};
-
 // 5. Product: Schema dinâmico com Rich Snippets completos
 export interface ProductData extends Omit<MerchantProductInput, 'variants'> {
   id: number;
@@ -234,203 +198,41 @@ export interface ProductData extends Omit<MerchantProductInput, 'variants'> {
   updated_at?: string | null;
 }
 
-const buildShippingDetails = (
-  minHandlingTime: number,
-  maxHandlingTime: number
-) => ({
-  '@type': 'OfferShippingDetails',
-  'shippingDestination': {
-    '@type': 'DefinedRegion',
-    'addressCountry': 'BR'
-  },
-  'deliveryTime': {
-    '@type': 'ShippingDeliveryTime',
-    'handlingTime': {
-      '@type': 'QuantitativeValue',
-      'minValue': minHandlingTime,
-      'maxValue': maxHandlingTime,
-      'unitCode': 'd'
-    }
-  }
-});
-
-const buildMerchantReturnPolicy = () => ({
-  '@type': 'MerchantReturnPolicy',
-  'applicableCountry': 'BR',
-  'returnPolicyCategory': 'https://schema.org/MerchantReturnFiniteReturnWindow',
-  'merchantReturnDays': 7,
-  'returnMethod': 'https://schema.org/ReturnByMail',
-  'returnFees': 'https://schema.org/FreeReturn',
-  'merchantReturnLink': `${SITE_URL}/devolucao-e-reembolso`
-});
-
-const buildSellerOrganization = () => ({
-  '@type': 'Organization',
-  'name': 'Gringa Style',
-  'url': SITE_URL
-});
-
-function resolveSchemaPriceValidUntil(
-  product: Pick<ProductData, 'preco_promocional' | 'inicio_promocao' | 'fim_promocao' | 'created_at' | 'updated_at'>,
-  resolved: ResolvedMerchantOffer,
-  referenceDate: string | undefined,
-  activeCampaign: ActiveCampaignForPricing | null | undefined,
-  now: number
-): { validFrom: string; priceValidUntil: string } {
-  const baseDates = resolveOfferDates(
-    referenceDate || product.updated_at || product.created_at
-  );
-
-  if (resolved.salePrice === null) {
-    return baseDates;
-  }
-
-  const rawPromo =
-    product.preco_promocional !== null && product.preco_promocional !== undefined
-      ? Number(product.preco_promocional)
-      : null;
-
-  const productPromoIsWinning =
-    rawPromo !== null &&
-    Number.isFinite(rawPromo) &&
-    isProductPromoActive(
-      {
-        preco: resolved.regularPrice,
-        preco_promocional: rawPromo,
-        inicio_promocao: product.inicio_promocao ?? null,
-        fim_promocao: product.fim_promocao ?? null,
-      },
-      now
-    ) &&
-    rawPromo <= resolved.effectivePrice;
-
-  const promoEnd = productPromoIsWinning
-    ? resolveFutureUtcDate(product.fim_promocao, now) ?? resolveFutureUtcDate(activeCampaign?.data_fim, now)
-    : resolveFutureUtcDate(activeCampaign?.data_fim, now) ?? resolveFutureUtcDate(product.fim_promocao, now);
-
-  return {
-    validFrom: baseDates.validFrom,
-    priceValidUntil: promoEnd ?? baseDates.priceValidUntil,
-  };
-}
-
 function buildProductJsonLd(
   product: ProductData,
   options?: {
     referenceDate?: string;
     activeCampaign?: ActiveCampaignForPricing | null;
+    shippingPolicy?: ShippingPolicyRecord | null;
     now?: number;
     includeContextAndId?: boolean;
   }
 ) {
-  const now = options?.now ?? Date.now();
-  const resolved = resolveMerchantOffer(product as MerchantProductInput, {
+  return buildMerchantProductJsonLd(product as MerchantSchemaProductInput, {
     siteUrl: SITE_URL,
+    referenceDate: options?.referenceDate,
     activeCampaign: options?.activeCampaign,
-    now,
+    shippingPolicy: options?.shippingPolicy,
+    now: options?.now,
+    includeContextAndId: options?.includeContextAndId,
   });
-
-  const images = resolved.imageLink
-    ? [resolved.imageLink, ...resolved.additionalImageLinks]
-    : [`${SITE_URL}/imagens/logo_gringa_style.png`];
-
-  const { validFrom, priceValidUntil } = resolveSchemaPriceValidUntil(
-    product,
-    resolved,
-    options?.referenceDate,
-    options?.activeCampaign,
-    now
-  );
-
-  const effectivePriceStr = resolved.effectivePrice.toFixed(2);
-  const regularPriceStr = resolved.regularPrice.toFixed(2);
-
-  const offer: Record<string, unknown> = {
-    '@type': 'Offer',
-    'url': resolved.link,
-    'priceCurrency': 'BRL',
-    'price': effectivePriceStr,
-    'itemCondition': resolved.conditionSchemaOrg,
-    'availability': resolved.availabilitySchemaOrg,
-    'validFrom': validFrom,
-    'priceValidUntil': priceValidUntil,
-    'hasMerchantReturnPolicy': buildMerchantReturnPolicy(),
-    'shippingDetails': buildShippingDetails(
-      resolved.minHandlingTime,
-      resolved.maxHandlingTime
-    ),
-    'seller': buildSellerOrganization(),
-    ...(resolved.salePrice !== null
-      ? {
-          'priceSpecification': [
-            {
-              '@type': 'UnitPriceSpecification',
-              'price': regularPriceStr,
-              'priceCurrency': 'BRL',
-              'priceType': 'https://schema.org/ListPrice'
-            },
-            {
-              '@type': 'UnitPriceSpecification',
-              'price': effectivePriceStr,
-              'priceCurrency': 'BRL',
-              'priceType': 'https://schema.org/SalePrice'
-            }
-          ]
-        }
-      : {})
-  };
-
-  const descriptionText =
-    cleanMerchantText(product.merchant_description) ||
-    cleanText(product.descricao ?? undefined) ||
-    `Compre ${resolved.title} com qualidade profissional e envio para todo o Brasil na Gringa Style.`;
-
-  const gtinProps: Record<string, string> = {};
-  if (resolved.gtin && resolved.identifierExists === 'yes') {
-    if (resolved.gtin.length === 13) {
-      gtinProps.gtin13 = resolved.gtin;
-    } else {
-      gtinProps.gtin = resolved.gtin;
-    }
-  }
-
-  return {
-    ...(options?.includeContextAndId
-      ? {
-          '@context': 'https://schema.org',
-          '@id': `${resolved.link}#product`,
-        }
-      : {}),
-    '@type': 'Product',
-    'name': resolved.title,
-    'description': descriptionText,
-    'image': images.length === 1 && !options?.includeContextAndId ? images[0] : images,
-    'url': resolved.link,
-    'sku': resolved.id,
-    'category': resolved.schemaCategory,
-    ...(resolved.brand ? { brand: { '@type': 'Brand', name: resolved.brand } } : {}),
-    ...(resolved.manufacturer ? { manufacturer: { '@type': 'Organization', name: resolved.manufacturer } } : {}),
-    ...(resolved.mpn && resolved.identifierExists === 'yes' ? { mpn: resolved.mpn } : {}),
-    ...gtinProps,
-    ...(resolved.color ? { color: resolved.color } : {}),
-    ...(resolved.size ? { size: resolved.size } : {}),
-    ...(resolved.material ? { material: resolved.material } : {}),
-    'offers': offer,
-  };
 }
 
 export const ProductSchema = ({
   product,
   referenceDate,
   activeCampaign,
+  shippingPolicy,
 }: {
   product: ProductData;
   referenceDate?: string;
   activeCampaign?: ActiveCampaignForPricing | null;
+  shippingPolicy?: ShippingPolicyRecord | null;
 }) => {
   const schema = buildProductJsonLd(product, {
     referenceDate,
     activeCampaign,
+    shippingPolicy,
     includeContextAndId: true,
   });
 

@@ -29,6 +29,9 @@ function createBaseProduct(overrides: Partial<MerchantProductInput> = {}): Merch
         mpn: 'GS-088',
         shipping_label: 'gringa_padrao',
         weight: 0.4,
+        shipping_length: 30,
+        shipping_width: 16,
+        shipping_height: 6,
         merchant_enabled: true,
         ...overrides,
     };
@@ -244,6 +247,7 @@ test('made-to-order and custom products stay in_stock with handling time and nev
 
     const diag = validateMerchantProduct(customMask, { now: FIXED_NOW });
     assert.equal(diag.status, 'valid');
+    assert.equal(diag.warnings.length, 0);
     assert.equal(diag.eligibleForFeed, true);
     assert.equal(diag.resolved.availability, 'in_stock');
     assert.equal(diag.resolved.availabilityDate, null);
@@ -306,4 +310,23 @@ test('parity between resolveProductPurchaseEligibility, resolveMerchantAvailabil
         assert.equal(merchantAvail.availabilityDateExpired, eligibility.availabilityDateExpired);
         assert.equal(buildGoogleMerchantItemXml(product, { now: FIXED_NOW }), null);
     }
+});
+
+test('omitting shipping dimensions flags MISSING_DIMENSIONS warning while keeping item eligible and purchasable', () => {
+    const productWithoutDims = createBaseProduct({
+        id: 89,
+        shipping_length: null,
+        shipping_width: null,
+        shipping_height: null,
+    });
+
+    const eligibility = resolveProductPurchaseEligibility(productWithoutDims, FIXED_NOW);
+    assert.equal(eligibility.purchasable, true);
+    assert.equal(eligibility.availability, 'in_stock');
+
+    const diag = validateMerchantProduct(productWithoutDims, { now: FIXED_NOW });
+    assert.equal(diag.status, 'warning');
+    assert.equal(diag.eligibleForFeed, true);
+    assert.equal(diag.resolved.hasDimensions, false);
+    assert.ok(diag.warnings.some((issue) => issue.code === 'MISSING_DIMENSIONS'));
 });

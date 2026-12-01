@@ -4,10 +4,24 @@ import { supabase } from '@/lib/supabase';
 import { createSupabaseAdminClient } from '@/lib/supabase-admin';
 import { getActiveCampaign } from '@/lib/campaign-service';
 import { buildGoogleMerchantFeedXml } from '@/lib/merchant-xml';
-import { PUBLIC_PRODUCT_COLUMNS, PUBLIC_PRODUCT_COLUMNS_LEGACY } from '@/lib/merchant';
+import {
+  cleanMerchantText,
+  PUBLIC_PRODUCT_COLUMNS,
+  PUBLIC_PRODUCT_COLUMNS_LEGACY,
+  type ShippingPolicyRecord,
+} from '@/lib/merchant';
 import { isColumnMissingError } from '@/lib/product-service';
 
 export const revalidate = 60; // Revalida a cada 1 minuto para refletir estoque e preços rapidamente
+
+function isMissingShippingPoliciesTableError(error: any): boolean {
+  if (!error) return false;
+  if (isColumnMissingError(error)) return true;
+  const code = typeof error.code === 'string' ? error.code : '';
+  if (code === '42P01' || code === 'PGRST205') return true;
+  const message = typeof error.message === 'string' ? error.message.toLowerCase() : '';
+  return message.includes('does not exist') || message.includes('could not find the table');
+}
 
 export async function GET() {
   try {
@@ -17,7 +31,11 @@ export async function GET() {
     let from = 0;
     const activeCampaignPromise = getActiveCampaign();
     const hasServiceRole = Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY);
-    const db = hasServiceRole ? createSupabaseAdminClient() : supabase;
+    const adminClient = hasServiceRole ? createSupabaseAdminClient() : null;
+    const db = adminClient ?? supabase;
+    const shippingPoliciesPromise = adminClient
+      ? adminClient.from('shipping_policies').select('*').eq('active', true)
+      : Promise.resolve({ data: [] as ShippingPolicyRecord[], error: null });
 
     while (true) {
       let { data, error } = await db
@@ -47,12 +65,41 @@ export async function GET() {
       from += PAGE_SIZE;
     }
 
-    const activeCampaign = await activeCampaignPromise;
+    const [activeCampaign, shippingPoliciesResult] = await Promise.all([
+      activeCampaignPromise,
+      shippingPoliciesPromise,
+    ]);
+
+    let shippingPolicies: ShippingPolicyRecord[] = [];
+    if (shippingPoliciesResult.error) {
+      if (!isMissingShippingPoliciesTableError(shippingPoliciesResult.error)) {
+        console.error('Erro na DB ao buscar políticas de frete do Feed:', shippingPoliciesResult.error);
+        throw shippingPoliciesResult.error;
+      }
+    } else if (Array.isArray(shippingPoliciesResult.data)) {
+      shippingPolicies = shippingPoliciesResult.data as ShippingPolicyRecord[];
+    }
+
+    const shippingPoliciesById = new Map<string, ShippingPolicyRecord>();
+    const shippingPoliciesByLabel = new Map<string, ShippingPolicyRecord>();
+    for (const policy of shippingPolicies) {
+      const id = cleanMerchantText(policy?.id);
+      if (id) {
+        shippingPoliciesById.set(id, policy);
+      }
+      const label = cleanMerchantText(policy?.shipping_label);
+      if (label) {
+        shippingPoliciesByLabel.set(label, policy);
+      }
+    }
+
     const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://gringastylebr.com.br').replace(/\/+$/, '');
     const { xml } = buildGoogleMerchantFeedXml(produtos, {
       siteUrl: SITE_URL,
       activeCampaign,
       expandVariants: false,
+      shippingPoliciesById,
+      shippingPoliciesByLabel,
     });
 
     return new NextResponse(xml, {

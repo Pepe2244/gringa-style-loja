@@ -12,6 +12,7 @@ import {
     checkMerchantSchemaStatus,
     deleteProduct,
     getAdminProducts,
+    getShippingPolicies,
     saveProduct,
     setProductStock,
     setProductProntaEntrega,
@@ -20,7 +21,11 @@ import {
 import { revalidateProductCache } from '@/app/actions/produtos';
 import { slugify, getCanonicalProductSlug } from '@/utils/slugify';
 import { isProntaEntrega, stripAvailabilityTags, applyProntaEntregaToTags } from '@/utils/productAvailability';
-import { validateMerchantProduct, type MerchantProductInput } from '@/lib/merchant';
+import {
+    validateMerchantProduct,
+    type MerchantProductInput,
+    type ShippingPolicyRecord,
+} from '@/lib/merchant';
 import ProductMerchantTab, {
     merchantFormStateToPayload,
     productToMerchantFormState,
@@ -70,6 +75,7 @@ export default function ProductManager({
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [schemaStatus, setSchemaStatus] = useState<MerchantSchemaStatus | null>(null);
+    const [shippingPolicies, setShippingPolicies] = useState<ShippingPolicyRecord[]>([]);
     const [syncingCache, setSyncingCache] = useState(false);
     const [togglingIds, setTogglingIds] = useState<number[]>([]);
 
@@ -102,7 +108,12 @@ export default function ProductManager({
         const init = async () => {
             setLoading(true);
             try {
-                await Promise.all([fetchProducts(), fetchCategories(), fetchSchemaStatus()]);
+                await Promise.all([
+                    fetchProducts(),
+                    fetchCategories(),
+                    fetchSchemaStatus(),
+                    fetchShippingPolicies(),
+                ]);
             } finally {
                 setLoading(false);
             }
@@ -118,6 +129,17 @@ export default function ProductManager({
             }
         } catch (err) {
             console.error('Erro ao verificar schema Merchant 2.0:', err);
+        }
+    };
+
+    const fetchShippingPolicies = async () => {
+        try {
+            const result = await getShippingPolicies();
+            if (result.success) {
+                setShippingPolicies(result.data || []);
+            }
+        } catch (err) {
+            console.error('Erro ao buscar políticas de frete:', err);
         }
     };
 
@@ -283,9 +305,27 @@ export default function ProductManager({
         fimPromocao,
     ]);
 
+    const activeDraftPolicy = useMemo(() => {
+        if (shippingPolicies.length === 0) return null;
+        if (merchantState.shipping_policy_id) {
+            const byId = shippingPolicies.find(
+                (p) => p.id === merchantState.shipping_policy_id && p.active !== false
+            );
+            if (byId) return byId;
+        }
+        const trimmedLabel = merchantState.shipping_label.trim();
+        if (trimmedLabel) {
+            return (
+                shippingPolicies.find((p) => p.shipping_label === trimmedLabel && p.active !== false) ??
+                null
+            );
+        }
+        return null;
+    }, [shippingPolicies, merchantState.shipping_policy_id, merchantState.shipping_label]);
+
     const merchantLiveDiagnostic = useMemo(
-        () => validateMerchantProduct(draftMerchantProduct),
-        [draftMerchantProduct]
+        () => validateMerchantProduct(draftMerchantProduct, { shippingPolicy: activeDraftPolicy }),
+        [draftMerchantProduct, activeDraftPolicy]
     );
     const merchantIssueCount =
         merchantLiveDiagnostic.errors.length + merchantLiveDiagnostic.warnings.length;
@@ -587,7 +627,7 @@ export default function ProductManager({
                 </div>
             </div>
 
-            {schemaStatus?.missingMigration && (
+            {(schemaStatus?.missingMigration || schemaStatus?.missingLogisticsMigration) && (
                 <div
                     style={{
                         background: 'rgba(248, 113, 113, 0.12)',
@@ -606,10 +646,20 @@ export default function ProductManager({
                     <AlertTriangle size={20} style={{ flexShrink: 0, marginTop: '2px', color: '#f87171' }} />
                     <div>
                         <strong style={{ color: '#f87171', display: 'block', marginBottom: '2px' }}>
-                            Migração SQL do Merchant 2.0 pendente no Supabase
+                            Migração SQL do Merchant pendente no Supabase
                         </strong>
                         <span>
-                            Aplique a migração <code>20261130000000_merchant_2_0_commercial_fields.sql</code> no Supabase antes de salvar atributos comerciais do Merchant 2.0 ou datas promocionais.
+                            {schemaStatus.missingMigration && (
+                                <>
+                                    Aplique <code>20261130000000_merchant_2_0_commercial_fields.sql</code> para atributos comerciais e datas promocionais
+                                    {schemaStatus.missingLogisticsMigration ? '; ' : '.'}
+                                </>
+                            )}
+                            {schemaStatus.missingLogisticsMigration && (
+                                <>
+                                    Aplique <code>20261201000000_merchant_2_1_logistics_and_policies.sql</code> para frete, dimensões, trânsito e políticas regionais.
+                                </>
+                            )}
                         </span>
                     </div>
                 </div>
@@ -1047,6 +1097,8 @@ export default function ProductManager({
                                     mediaOptions={existingMedia}
                                     categoryName={selectedCategory?.nome ?? null}
                                     missingMigration={Boolean(schemaStatus?.missingMigration)}
+                                    missingLogisticsMigration={Boolean(schemaStatus?.missingLogisticsMigration)}
+                                    shippingPolicies={shippingPolicies}
                                 />
                             )}
 

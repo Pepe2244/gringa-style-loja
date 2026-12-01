@@ -22,11 +22,16 @@ import {
     MERCHANT_AVAILABILITIES,
     MERCHANT_CONDITIONS,
     MERCHANT_GENDERS,
+    MERCHANT_LOGISTICS_GROUPS,
+    MERCHANT_SHIPPING_MODES,
     validateMerchantProduct,
     type MerchantAvailability,
     type MerchantCondition,
     type MerchantProductInput,
+    type MerchantShippingMode,
+    type ShippingPolicyRecord,
 } from '@/lib/merchant';
+import { buildProductJsonLd } from '@/lib/merchant-schema';
 import { buildGoogleMerchantItemXml } from '@/lib/merchant-xml';
 import { getProductTaxonomy } from '@/lib/taxonomy';
 import { getProxiedImageUrl } from '@/utils/imageUrl';
@@ -50,6 +55,14 @@ export interface MerchantFormState {
     max_handling_time: string;
     weight: string;
     shipping_label: string;
+    shipping_mode: string;
+    shipping_rate: string;
+    shipping_length: string;
+    shipping_width: string;
+    shipping_height: string;
+    min_transit_time: string;
+    max_transit_time: string;
+    shipping_policy_id: string;
     color: string;
     size: string;
     gender: string;
@@ -122,6 +135,14 @@ export function productToMerchantFormState(product?: any): MerchantFormState {
         max_handling_time: product?.max_handling_time != null ? String(product.max_handling_time) : '',
         weight: product?.weight != null ? String(product.weight) : '',
         shipping_label: product?.shipping_label ?? '',
+        shipping_mode: product?.shipping_mode ?? 'manual',
+        shipping_rate: product?.shipping_rate != null ? String(product.shipping_rate) : '',
+        shipping_length: product?.shipping_length != null ? String(product.shipping_length) : '',
+        shipping_width: product?.shipping_width != null ? String(product.shipping_width) : '',
+        shipping_height: product?.shipping_height != null ? String(product.shipping_height) : '',
+        min_transit_time: product?.min_transit_time != null ? String(product.min_transit_time) : '',
+        max_transit_time: product?.max_transit_time != null ? String(product.max_transit_time) : '',
+        shipping_policy_id: product?.shipping_policy_id ?? '',
         color: product?.color ?? '',
         size: product?.size ?? '',
         gender: product?.gender ?? '',
@@ -141,6 +162,7 @@ export function merchantFormStateToPayload(state: MerchantFormState) {
     let identifier_exists: boolean | null = null;
     if (state.identifier_exists === 'yes') identifier_exists = true;
     else if (state.identifier_exists === 'no') identifier_exists = false;
+    const normalizedShippingMode = emptyToNull(state.shipping_mode) ?? 'manual';
 
     return {
         merchant_enabled: Boolean(state.merchant_enabled),
@@ -161,6 +183,14 @@ export function merchantFormStateToPayload(state: MerchantFormState) {
         max_handling_time: toOptionalNumber(state.max_handling_time, true),
         weight: toOptionalNumber(state.weight, false),
         shipping_label: emptyToNull(state.shipping_label),
+        shipping_mode: normalizedShippingMode,
+        shipping_rate: normalizedShippingMode === 'fixed' ? toOptionalNumber(state.shipping_rate, false) : null,
+        shipping_length: toOptionalNumber(state.shipping_length, false),
+        shipping_width: toOptionalNumber(state.shipping_width, false),
+        shipping_height: toOptionalNumber(state.shipping_height, false),
+        min_transit_time: toOptionalNumber(state.min_transit_time, true),
+        max_transit_time: toOptionalNumber(state.max_transit_time, true),
+        shipping_policy_id: emptyToNull(state.shipping_policy_id),
         color: emptyToNull(state.color),
         size: emptyToNull(state.size),
         gender: emptyToNull(state.gender),
@@ -203,6 +233,15 @@ const AGE_GROUP_LABELS: Record<string, string> = {
     adult: 'Adulto (adult)',
 };
 
+const SHIPPING_MODE_LABELS: Record<MerchantShippingMode, string> = {
+    manual: 'Cotação manual',
+    fixed: 'Frete fixo',
+    free: 'Frete grátis',
+    calculated: 'Cálculo automático',
+};
+
+const LOGISTICS_GROUP_LIST = Object.values(MERCHANT_LOGISTICS_GROUPS);
+
 export interface ProductMerchantTabProps {
     mode: 'merchant' | 'previa';
     state: MerchantFormState;
@@ -211,6 +250,8 @@ export interface ProductMerchantTabProps {
     mediaOptions: string[];
     categoryName?: string | null;
     missingMigration?: boolean;
+    missingLogisticsMigration?: boolean;
+    shippingPolicies?: ShippingPolicyRecord[];
 }
 
 export default function ProductMerchantTab({
@@ -221,6 +262,8 @@ export default function ProductMerchantTab({
     mediaOptions,
     categoryName,
     missingMigration = false,
+    missingLogisticsMigration = false,
+    shippingPolicies = [],
 }: ProductMerchantTabProps) {
     const [nowMs, setNowMs] = useState<number | null>(null);
 
@@ -228,17 +271,51 @@ export default function ProductMerchantTab({
         setNowMs(Date.now());
     }, []);
 
+    const activePolicy = useMemo(() => {
+        if (!shippingPolicies || shippingPolicies.length === 0) return null;
+        if (state.shipping_policy_id) {
+            const byId = shippingPolicies.find((p) => p.id === state.shipping_policy_id && p.active !== false);
+            if (byId) return byId;
+        }
+        const trimmedLabel = state.shipping_label.trim();
+        if (trimmedLabel) {
+            return shippingPolicies.find((p) => p.shipping_label === trimmedLabel && p.active !== false) ?? null;
+        }
+        return null;
+    }, [shippingPolicies, state.shipping_policy_id, state.shipping_label]);
+
     const diagnostic = useMemo(
-        () => validateMerchantProduct(draftProduct, { now: nowMs ?? undefined }),
-        [draftProduct, nowMs]
+        () =>
+            validateMerchantProduct(draftProduct, {
+                shippingPolicy: activePolicy,
+                now: nowMs ?? undefined,
+            }),
+        [draftProduct, activePolicy, nowMs]
     );
     const taxonomy = useMemo(
         () => getProductTaxonomy(draftProduct.merchant_title || draftProduct.nome, categoryName),
         [draftProduct.merchant_title, draftProduct.nome, categoryName]
     );
     const itemXml = useMemo(
-        () => (mode === 'previa' ? buildGoogleMerchantItemXml(draftProduct, { now: nowMs ?? undefined }) : null),
-        [mode, draftProduct, nowMs]
+        () =>
+            mode === 'previa'
+                ? buildGoogleMerchantItemXml(draftProduct, {
+                      shippingPolicy: activePolicy,
+                      now: nowMs ?? undefined,
+                  })
+                : null,
+        [mode, draftProduct, activePolicy, nowMs]
+    );
+    const productJsonLd = useMemo(
+        () =>
+            mode === 'previa'
+                ? buildProductJsonLd(draftProduct, {
+                      shippingPolicy: activePolicy,
+                      includeContextAndId: true,
+                      now: nowMs ?? undefined,
+                  })
+                : null,
+        [mode, draftProduct, activePolicy, nowMs]
     );
 
     const imageMediaOptions = useMemo(
@@ -317,28 +394,39 @@ export default function ProductMerchantTab({
         margin: 0,
     };
 
-    const migrationBanner = missingMigration ? (
-        <div
-            style={{
-                display: 'flex',
-                alignItems: 'flex-start',
-                gap: '10px',
-                padding: '12px 14px',
-                borderRadius: '10px',
-                background: 'rgba(248, 113, 113, 0.12)',
-                border: '1px solid rgba(248, 113, 113, 0.45)',
-                color: '#fca5a5',
-                fontSize: '0.84rem',
-                lineHeight: 1.45,
-            }}
-        >
-            <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: '2px', color: '#f87171' }} />
-            <div>
-                <strong style={{ color: '#f87171' }}>Migração SQL pendente no Supabase:</strong>{' '}
-                aplique <code>20261130000000_merchant_2_0_commercial_fields.sql</code> antes de salvar atributos comerciais do Merchant 2.0 ou datas promocionais.
+    const migrationBanner =
+        missingMigration || missingLogisticsMigration ? (
+            <div
+                style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '10px',
+                    padding: '12px 14px',
+                    borderRadius: '10px',
+                    background: 'rgba(248, 113, 113, 0.12)',
+                    border: '1px solid rgba(248, 113, 113, 0.45)',
+                    color: '#fca5a5',
+                    fontSize: '0.84rem',
+                    lineHeight: 1.45,
+                }}
+            >
+                <AlertTriangle size={18} style={{ flexShrink: 0, marginTop: '2px', color: '#f87171' }} />
+                <div>
+                    <strong style={{ color: '#f87171' }}>Migração SQL pendente no Supabase:</strong>{' '}
+                    {missingMigration && (
+                        <span>
+                            aplique <code>20261130000000_merchant_2_0_commercial_fields.sql</code> para atributos comerciais e datas promocionais
+                            {missingLogisticsMigration ? '; ' : '.'}
+                        </span>
+                    )}
+                    {missingLogisticsMigration && (
+                        <span>
+                            aplique <code>20261201000000_merchant_2_1_logistics_and_policies.sql</code> antes de salvar frete, dimensões, trânsito ou políticas regionais.
+                        </span>
+                    )}
+                </div>
             </div>
-        </div>
-    ) : null;
+        ) : null;
 
     if (mode === 'previa') {
         const { resolved } = diagnostic;
@@ -468,18 +556,80 @@ export default function ProductMerchantTab({
                                 >
                                     Preparo: {resolved.minHandlingTime}–{resolved.maxHandlingTime} dia(s)
                                 </span>
-                                <span
-                                    style={{
-                                        fontSize: '0.76rem',
-                                        padding: '3px 8px',
-                                        borderRadius: '6px',
-                                        background: '#222',
-                                        border: '1px solid #333',
-                                        color: '#d1d5db',
-                                    }}
-                                >
-                                    Política logística do Merchant Center
-                                </span>
+                                {(() => {
+                                    let shippingBadgeText = 'Frete manual — omitido do XML/JSON-LD por segurança';
+                                    let shippingColor = '#9ca3af';
+                                    let shippingBg = 'rgba(156, 163, 175, 0.12)';
+                                    let shippingBorder = 'rgba(156, 163, 175, 0.35)';
+
+                                    if (resolved.shippingMode === 'free') {
+                                        shippingBadgeText = 'Frete Grátis (R$ 0,00)';
+                                        shippingColor = '#4ade80';
+                                        shippingBg = 'rgba(74, 222, 128, 0.1)';
+                                        shippingBorder = 'rgba(74, 222, 128, 0.35)';
+                                    } else if (resolved.shippingMode === 'fixed') {
+                                        if (resolved.shippingRate !== null && !resolved.invalidShippingRate) {
+                                            shippingBadgeText = `Frete Fixo: R$ ${resolved.shippingRate.toFixed(2)}`;
+                                            shippingColor = '#4ade80';
+                                            shippingBg = 'rgba(74, 222, 128, 0.1)';
+                                            shippingBorder = 'rgba(74, 222, 128, 0.35)';
+                                        } else {
+                                            shippingBadgeText = 'Frete Fixo — valor pendente/inválido';
+                                            shippingColor = '#f87171';
+                                            shippingBg = 'rgba(248, 113, 113, 0.1)';
+                                            shippingBorder = 'rgba(248, 113, 113, 0.35)';
+                                        }
+                                    } else if (resolved.shippingMode === 'calculated') {
+                                        shippingBadgeText = 'Frete calculado por CEP — omitido do XML/JSON-LD';
+                                        shippingColor = '#60a5fa';
+                                        shippingBg = 'rgba(96, 165, 250, 0.12)';
+                                        shippingBorder = 'rgba(96, 165, 250, 0.35)';
+                                    }
+
+                                    return (
+                                        <span
+                                            style={{
+                                                fontSize: '0.76rem',
+                                                fontWeight: 600,
+                                                padding: '3px 8px',
+                                                borderRadius: '6px',
+                                                background: shippingBg,
+                                                border: `1px solid ${shippingBorder}`,
+                                                color: shippingColor,
+                                            }}
+                                        >
+                                            {shippingBadgeText}
+                                        </span>
+                                    );
+                                })()}
+                                {resolved.shippingWeightKg !== null && (
+                                    <span
+                                        style={{
+                                            fontSize: '0.76rem',
+                                            padding: '3px 8px',
+                                            borderRadius: '6px',
+                                            background: '#222',
+                                            border: '1px solid #333',
+                                            color: '#d1d5db',
+                                        }}
+                                    >
+                                        Peso: {resolved.shippingWeightKg.toFixed(3)} kg
+                                    </span>
+                                )}
+                                {resolved.hasDimensions && (
+                                    <span
+                                        style={{
+                                            fontSize: '0.76rem',
+                                            padding: '3px 8px',
+                                            borderRadius: '6px',
+                                            background: '#222',
+                                            border: '1px solid #333',
+                                            color: '#d1d5db',
+                                        }}
+                                    >
+                                        Emb.: {resolved.shippingLengthCm}×{resolved.shippingWidthCm}×{resolved.shippingHeightCm} cm
+                                    </span>
+                                )}
                                 {resolved.shippingLabel ? (
                                     <span
                                         style={{
@@ -663,6 +813,67 @@ export default function ProductMerchantTab({
                                 ? 'Item suprimido do feed XML porque "Ativo no Google Merchant" está desativado.'
                                 : `Item suprimido do feed XML devido a ${diagnostic.errors.length} erro(s) impeditivo(s): ${diagnostic.errors.map((e) => e.message).join(' | ')}`}
                         </div>
+                    )}
+                </details>
+
+                <details style={sectionStyle}>
+                    <summary
+                        style={{
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            color: '#FFA500',
+                            fontWeight: 700,
+                            fontSize: '0.92rem',
+                            listStyle: 'none',
+                        }}
+                    >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                            <Code2 size={16} /> JSON-LD (Schema.org Product / Offer) ao vivo
+                        </span>
+                        <ChevronDown size={16} />
+                    </summary>
+
+                    <div
+                        style={{
+                            marginTop: '10px',
+                            padding: '10px 12px',
+                            borderRadius: '8px',
+                            background: resolved.canEmitShippingDetails
+                                ? 'rgba(74, 222, 128, 0.08)'
+                                : 'rgba(251, 191, 36, 0.08)',
+                            border: resolved.canEmitShippingDetails
+                                ? '1px solid rgba(74, 222, 128, 0.3)'
+                                : '1px solid rgba(251, 191, 36, 0.3)',
+                            color: resolved.canEmitShippingDetails ? '#4ade80' : '#fbbf24',
+                            fontSize: '0.8rem',
+                            lineHeight: 1.45,
+                        }}
+                    >
+                        {resolved.canEmitShippingDetails
+                            ? `offers.shippingDetails emitido no JSON-LD (${SHIPPING_MODE_LABELS[resolved.shippingMode]}: R$ ${(resolved.shippingRate ?? 0).toFixed(2)}).`
+                            : `offers.shippingDetails omitido intencionalmente do JSON-LD (${SHIPPING_MODE_LABELS[resolved.shippingMode]} — sem tarifa determinística para evitar dados fictícios no Search Console).`}
+                    </div>
+
+                    {productJsonLd && (
+                        <pre
+                            style={{
+                                margin: '6px 0 0',
+                                padding: '12px',
+                                borderRadius: '8px',
+                                background: '#111',
+                                border: '1px solid #2b2b2b',
+                                color: '#d1d5db',
+                                fontSize: '0.76rem',
+                                lineHeight: 1.5,
+                                overflowX: 'auto',
+                                whiteSpace: 'pre-wrap',
+                                wordBreak: 'break-word',
+                            }}
+                        >
+                            {JSON.stringify(productJsonLd, null, 2)}
+                        </pre>
                     )}
                 </details>
             </div>
@@ -928,10 +1139,10 @@ export default function ProductMerchantTab({
                 </div>
             </div>
 
-            {/* 4. Disponibilidade e logística */}
+            {/* 4. Logística e frete */}
             <div style={sectionStyle}>
                 <h4 style={sectionHeaderStyle}>
-                    <Truck size={16} /> Disponibilidade e logística
+                    <Truck size={16} /> Logística e frete
                 </h4>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px' }}>
@@ -1007,9 +1218,68 @@ export default function ProductMerchantTab({
                     </div>
                 </div>
 
+                {/* Modalidade de frete & Valor condicional */}
+                <div
+                    style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                        gap: '12px',
+                        paddingTop: '10px',
+                        borderTop: '1px solid #262626',
+                    }}
+                >
+                    <div className="form-campo" style={{ marginBottom: 0 }}>
+                        <label>Modalidade de frete (shipping_mode)</label>
+                        <select
+                            value={state.shipping_mode || 'manual'}
+                            onChange={(e) => onChange({ shipping_mode: e.target.value })}
+                        >
+                            {MERCHANT_SHIPPING_MODES.map((m) => (
+                                <option key={m} value={m}>
+                                    {SHIPPING_MODE_LABELS[m]}
+                                </option>
+                            ))}
+                        </select>
+                        {(state.shipping_mode === '' || state.shipping_mode === 'manual') && (
+                            <small style={{ color: '#fbbf24', fontSize: '0.75rem', marginTop: '5px', display: 'block' }}>
+                                Frete definido após cotação. Não gera valores fictícios no feed ou Schema.org.
+                            </small>
+                        )}
+                        {state.shipping_mode === 'calculated' && (
+                            <small style={{ color: '#60a5fa', fontSize: '0.75rem', marginTop: '5px', display: 'block' }}>
+                                Cálculo automático por CEP no checkout; omitido de <code>shippingDetails</code> quando não há tarifa fixa.
+                            </small>
+                        )}
+                        {state.shipping_mode === 'free' && (
+                            <small style={{ color: '#4ade80', fontSize: '0.75rem', marginTop: '5px', display: 'block' }}>
+                                Emite frete R$ 0,00 determinístico no feed XML e em <code>offers.shippingDetails</code>.
+                            </small>
+                        )}
+                    </div>
+
+                    {state.shipping_mode === 'fixed' && (
+                        <div className="form-campo" style={{ marginBottom: 0 }}>
+                            <label>Valor do frete fixo (R$) *</label>
+                            <input
+                                type="number"
+                                min={0}
+                                max={100000}
+                                step="0.01"
+                                value={state.shipping_rate}
+                                onChange={(e) => onChange({ shipping_rate: e.target.value })}
+                                placeholder="Ex: 29.90"
+                            />
+                            <small style={{ color: '#9ca3af', fontSize: '0.74rem', marginTop: '4px', display: 'block' }}>
+                                Obrigatório para frete fixo (R$ &gt;= 0). Será emitido no feed e Schema.org.
+                            </small>
+                        </div>
+                    )}
+                </div>
+
+                {/* Prazos de preparação e transporte */}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '12px' }}>
                     <div className="form-campo" style={{ marginBottom: 0 }}>
-                        <label>Manuseio mín. (dias)</label>
+                        <label>Preparação mínima (dias)</label>
                         <input
                             type="number"
                             min={0}
@@ -1021,7 +1291,7 @@ export default function ProductMerchantTab({
                         />
                     </div>
                     <div className="form-campo" style={{ marginBottom: 0 }}>
-                        <label>Manuseio máx. (dias)</label>
+                        <label>Preparação máxima (dias)</label>
                         <input
                             type="number"
                             min={0}
@@ -1033,7 +1303,38 @@ export default function ProductMerchantTab({
                         />
                     </div>
                     <div className="form-campo" style={{ marginBottom: 0 }}>
-                        <label>Peso real (kg)</label>
+                        <label>Transporte mínimo (dias)</label>
+                        <input
+                            type="number"
+                            min={0}
+                            max={365}
+                            step={1}
+                            value={state.min_transit_time}
+                            onChange={(e) => onChange({ min_transit_time: e.target.value })}
+                            placeholder="Opcional"
+                        />
+                    </div>
+                    <div className="form-campo" style={{ marginBottom: 0 }}>
+                        <label>Transporte máximo (dias)</label>
+                        <input
+                            type="number"
+                            min={0}
+                            max={365}
+                            step={1}
+                            value={state.max_transit_time}
+                            onChange={(e) => onChange({ max_transit_time: e.target.value })}
+                            placeholder="Opcional"
+                        />
+                    </div>
+                </div>
+                <small style={{ color: '#9ca3af', fontSize: '0.74rem', marginTop: '-6px' }}>
+                    Informe o prazo de transporte apenas quando confirmado com a transportadora (deixe em branco quando depender da cotação).
+                </small>
+
+                {/* Peso embalado e Dimensões da embalagem */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '12px' }}>
+                    <div className="form-campo" style={{ marginBottom: 0 }}>
+                        <label>Peso embalado (kg)</label>
                         <input
                             type="number"
                             min={0}
@@ -1044,15 +1345,123 @@ export default function ProductMerchantTab({
                         />
                     </div>
                     <div className="form-campo" style={{ marginBottom: 0 }}>
-                        <label>Rótulo de frete (shipping_label)</label>
+                        <label>Comprimento (cm)</label>
+                        <input
+                            type="number"
+                            min={0.1}
+                            max={1000}
+                            step="0.1"
+                            value={state.shipping_length}
+                            onChange={(e) => onChange({ shipping_length: e.target.value })}
+                            placeholder="Ex: 32"
+                        />
+                    </div>
+                    <div className="form-campo" style={{ marginBottom: 0 }}>
+                        <label>Largura (cm)</label>
+                        <input
+                            type="number"
+                            min={0.1}
+                            max={1000}
+                            step="0.1"
+                            value={state.shipping_width}
+                            onChange={(e) => onChange({ shipping_width: e.target.value })}
+                            placeholder="Ex: 24"
+                        />
+                    </div>
+                    <div className="form-campo" style={{ marginBottom: 0 }}>
+                        <label>Altura (cm)</label>
+                        <input
+                            type="number"
+                            min={0.1}
+                            max={1000}
+                            step="0.1"
+                            value={state.shipping_height}
+                            onChange={(e) => onChange({ shipping_height: e.target.value })}
+                            placeholder="Ex: 22"
+                        />
+                    </div>
+                </div>
+
+                {/* Grupo logístico & Política logística */}
+                <div
+                    style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+                        gap: '12px',
+                        paddingTop: '10px',
+                        borderTop: '1px solid #262626',
+                    }}
+                >
+                    <div className="form-campo" style={{ marginBottom: 0 }}>
+                        <label>Grupo logístico (shipping_label)</label>
                         <input
                             type="text"
                             value={state.shipping_label}
                             onChange={(e) => onChange({ shipping_label: e.target.value })}
-                            placeholder="Ex: frete-padrao"
+                            placeholder="Ex: mascaras, vestuario, acessorios"
                         />
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginTop: '8px' }}>
+                            {LOGISTICS_GROUP_LIST.map((grp) => {
+                                const selected = state.shipping_label.trim() === grp.key;
+                                return (
+                                    <button
+                                        key={grp.key}
+                                        type="button"
+                                        onClick={() => {
+                                            const matchedPolicy = shippingPolicies.find(
+                                                (p) => p.shipping_label === grp.key && p.active !== false
+                                            );
+                                            onChange({
+                                                shipping_label: grp.key,
+                                                ...(matchedPolicy && !state.shipping_policy_id
+                                                    ? { shipping_policy_id: matchedPolicy.id }
+                                                    : {}),
+                                            });
+                                        }}
+                                        title={grp.description}
+                                        style={{
+                                            padding: '4px 9px',
+                                            borderRadius: '999px',
+                                            fontSize: '0.73rem',
+                                            fontWeight: 600,
+                                            cursor: 'pointer',
+                                            background: selected ? '#FFA500' : '#222',
+                                            color: selected ? '#111' : '#d1d5db',
+                                            border: selected ? '1px solid #FFA500' : '1px solid #333',
+                                        }}
+                                    >
+                                        {grp.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    </div>
+
+                    <div className="form-campo" style={{ marginBottom: 0 }}>
+                        <label>Política logística regional (shipping_policy_id)</label>
+                        <select
+                            value={state.shipping_policy_id}
+                            onChange={(e) => {
+                                const nextId = e.target.value;
+                                const chosen = shippingPolicies.find((p) => p.id === nextId);
+                                onChange({
+                                    shipping_policy_id: nextId,
+                                    ...(chosen && !state.shipping_label.trim()
+                                        ? { shipping_label: chosen.shipping_label }
+                                        : {}),
+                                });
+                            }}
+                        >
+                            <option value="">Nenhuma (vincular apenas por shipping_label ou produto)</option>
+                            {shippingPolicies.map((pol) => (
+                                <option key={pol.id} value={pol.id}>
+                                    {pol.name} ({pol.shipping_label}) — {SHIPPING_MODE_LABELS[pol.shipping_mode]}
+                                    {pol.active === false ? ' [Inativa]' : ''}
+                                </option>
+                            ))}
+                        </select>
                         <small style={{ color: '#9ca3af', fontSize: '0.74rem', marginTop: '4px', display: 'block' }}>
-                            As tarifas e prazos reais de frete são gerenciados nas políticas de envio do Google Merchant Center (nenhum preço ou trânsito fictício é emitido no XML).
+                            Políticas regionais centralizam tarifas e trânsito de fallback por grupo no Merchant Center e no admin.
                         </small>
                     </div>
                 </div>

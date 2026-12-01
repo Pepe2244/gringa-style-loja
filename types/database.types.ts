@@ -60,6 +60,14 @@ export interface Database {
                     custom_label_2: string | null
                     custom_label_3: string | null
                     custom_label_4: string | null
+                    shipping_mode: string | null
+                    shipping_rate: number | null
+                    shipping_length: number | null
+                    shipping_width: number | null
+                    shipping_height: number | null
+                    min_transit_time: number | null
+                    max_transit_time: number | null
+                    shipping_policy_id: string | null
                 }
                 Insert: {
                     id?: number
@@ -111,6 +119,14 @@ export interface Database {
                     custom_label_2?: string | null
                     custom_label_3?: string | null
                     custom_label_4?: string | null
+                    shipping_mode?: string | null
+                    shipping_rate?: number | null
+                    shipping_length?: number | null
+                    shipping_width?: number | null
+                    shipping_height?: number | null
+                    min_transit_time?: number | null
+                    max_transit_time?: number | null
+                    shipping_policy_id?: string | null
                 }
                 Update: {
                     id?: number
@@ -162,6 +178,58 @@ export interface Database {
                     custom_label_2?: string | null
                     custom_label_3?: string | null
                     custom_label_4?: string | null
+                    shipping_mode?: string | null
+                    shipping_rate?: number | null
+                    shipping_length?: number | null
+                    shipping_width?: number | null
+                    shipping_height?: number | null
+                    min_transit_time?: number | null
+                    max_transit_time?: number | null
+                    shipping_policy_id?: string | null
+                }
+            }
+            shipping_policies: {
+                Row: {
+                    id: string
+                    name: string
+                    shipping_label: string
+                    shipping_mode: string
+                    default_rate: number | null
+                    default_min_transit_time: number | null
+                    default_max_transit_time: number | null
+                    regional_rates: Json
+                    notes: string | null
+                    active: boolean
+                    created_at: string
+                    updated_at: string
+                }
+                Insert: {
+                    id?: string
+                    name: string
+                    shipping_label: string
+                    shipping_mode?: string
+                    default_rate?: number | null
+                    default_min_transit_time?: number | null
+                    default_max_transit_time?: number | null
+                    regional_rates?: Json
+                    notes?: string | null
+                    active?: boolean
+                    created_at?: string
+                    updated_at?: string
+                }
+                Update: {
+                    id?: string
+                    name?: string
+                    shipping_label?: string
+                    shipping_mode?: string
+                    default_rate?: number | null
+                    default_min_transit_time?: number | null
+                    default_max_transit_time?: number | null
+                    regional_rates?: Json
+                    notes?: string | null
+                    active?: boolean
+                    created_at?: string
+                    updated_at?: string
                 }
             }
             campanhas: {
@@ -663,6 +731,244 @@ export interface Database {
                     created_at?: string
                 }
             }
+            merchant_integrations: {
+                Row: {
+                    provider: 'google_merchant' | 'google_search_console' | 'google_analytics' | 'superfrete'
+                    enabled: boolean
+                    sync_mode: 'xml_primary_api_readonly' | 'xml_primary_api_supplemental' | 'api_primary'
+                    merchant_account_id: string | null
+                    data_source_id: string | null
+                    gsc_site_url: string | null
+                    ga4_property_id: string | null
+                    config: Json
+                    last_sync_at: string | null
+                    last_error: string | null
+                    created_at: string
+                    updated_at: string
+                }
+                Insert: {
+                    provider: 'google_merchant' | 'google_search_console' | 'google_analytics' | 'superfrete'
+                    enabled?: boolean
+                    sync_mode?: 'xml_primary_api_readonly' | 'xml_primary_api_supplemental' | 'api_primary'
+                    merchant_account_id?: string | null
+                    data_source_id?: string | null
+                    gsc_site_url?: string | null
+                    ga4_property_id?: string | null
+                    config?: Json
+                    last_sync_at?: string | null
+                    last_error?: string | null
+                    created_at?: string
+                    updated_at?: string
+                }
+                Update: {
+                    provider?: 'google_merchant' | 'google_search_console' | 'google_analytics' | 'superfrete'
+                    enabled?: boolean
+                    sync_mode?: 'xml_primary_api_readonly' | 'xml_primary_api_supplemental' | 'api_primary'
+                    merchant_account_id?: string | null
+                    data_source_id?: string | null
+                    gsc_site_url?: string | null
+                    ga4_property_id?: string | null
+                    config?: Json
+                    last_sync_at?: string | null
+                    last_error?: string | null
+                    created_at?: string
+                    updated_at?: string
+                }
+            }
+            merchant_sync_jobs: {
+                Row: {
+                    id: string
+                    provider: string
+                    job_type: string
+                    idempotency_key: string
+                    status: 'queued' | 'running' | 'succeeded' | 'partial' | 'failed' | 'dead_letter' | 'cancelled'
+                    attempts: number
+                    max_attempts: number
+                    next_run_at: string
+                    lease_owner: string | null
+                    lease_expires_at: string | null
+                    locked_at: string | null
+                    payload: Json
+                    result_summary: Json | null
+                    error_message: string | null
+                    created_by: string | null
+                    created_at: string
+                    started_at: string | null
+                    finished_at: string | null
+                    updated_at: string
+                }
+                Insert: {
+                    id?: string
+                    provider: string
+                    job_type: string
+                    idempotency_key: string
+                    status?: 'queued' | 'running' | 'succeeded' | 'partial' | 'failed' | 'dead_letter' | 'cancelled'
+                    attempts?: number
+                    max_attempts?: number
+                    next_run_at?: string
+                    lease_owner?: string | null
+                    lease_expires_at?: string | null
+                    locked_at?: string | null
+                    payload?: Json
+                    result_summary?: Json | null
+                    error_message?: string | null
+                    created_by?: string | null
+                    created_at?: string
+                    started_at?: string | null
+                    finished_at?: string | null
+                    updated_at?: string
+                }
+                Update: {
+                    id?: string
+                    provider?: string
+                    job_type?: string
+                    idempotency_key?: string
+                    status?: 'queued' | 'running' | 'succeeded' | 'partial' | 'failed' | 'dead_letter' | 'cancelled'
+                    attempts?: number
+                    max_attempts?: number
+                    next_run_at?: string
+                    lease_owner?: string | null
+                    lease_expires_at?: string | null
+                    locked_at?: string | null
+                    payload?: Json
+                    result_summary?: Json | null
+                    error_message?: string | null
+                    created_by?: string | null
+                    created_at?: string
+                    started_at?: string | null
+                    finished_at?: string | null
+                    updated_at?: string
+                }
+            }
+            merchant_product_status: {
+                Row: {
+                    produto_id: number
+                    google_offer_id: string
+                    google_product_name: string | null
+                    approval_status: 'approved' | 'disapproved' | 'pending' | 'limited' | 'unknown'
+                    destination_statuses: Json
+                    item_issues_count: number
+                    last_synced_hash: string | null
+                    last_google_sync_at: string | null
+                    raw_status_summary: Json
+                    created_at: string
+                    updated_at: string
+                }
+                Insert: {
+                    produto_id: number
+                    google_offer_id: string
+                    google_product_name?: string | null
+                    approval_status?: 'approved' | 'disapproved' | 'pending' | 'limited' | 'unknown'
+                    destination_statuses?: Json
+                    item_issues_count?: number
+                    last_synced_hash?: string | null
+                    last_google_sync_at?: string | null
+                    raw_status_summary?: Json
+                    created_at?: string
+                    updated_at?: string
+                }
+                Update: {
+                    produto_id?: number
+                    google_offer_id?: string
+                    google_product_name?: string | null
+                    approval_status?: 'approved' | 'disapproved' | 'pending' | 'limited' | 'unknown'
+                    destination_statuses?: Json
+                    item_issues_count?: number
+                    last_synced_hash?: string | null
+                    last_google_sync_at?: string | null
+                    raw_status_summary?: Json
+                    created_at?: string
+                    updated_at?: string
+                }
+            }
+            merchant_issues: {
+                Row: {
+                    id: string
+                    produto_id: number | null
+                    scope_key: string
+                    source: 'local_audit' | 'google_merchant_api' | 'search_console' | 'commerce_readiness'
+                    code: string
+                    severity: 'error' | 'warning' | 'info'
+                    attribute: string | null
+                    title: string
+                    detail: string | null
+                    resolution_hint: string | null
+                    status: 'open' | 'resolved' | 'ignored'
+                    first_seen_at: string
+                    last_seen_at: string
+                    resolved_at: string | null
+                    updated_at: string
+                }
+                Insert: {
+                    id?: string
+                    produto_id?: number | null
+                    scope_key: string
+                    source: 'local_audit' | 'google_merchant_api' | 'search_console' | 'commerce_readiness'
+                    code: string
+                    severity: 'error' | 'warning' | 'info'
+                    attribute?: string | null
+                    title: string
+                    detail?: string | null
+                    resolution_hint?: string | null
+                    status?: 'open' | 'resolved' | 'ignored'
+                    first_seen_at?: string
+                    last_seen_at?: string
+                    resolved_at?: string | null
+                    updated_at?: string
+                }
+                Update: {
+                    id?: string
+                    produto_id?: number | null
+                    scope_key?: string
+                    source?: 'local_audit' | 'google_merchant_api' | 'search_console' | 'commerce_readiness'
+                    code?: string
+                    severity?: 'error' | 'warning' | 'info'
+                    attribute?: string | null
+                    title?: string
+                    detail?: string | null
+                    resolution_hint?: string | null
+                    status?: 'open' | 'resolved' | 'ignored'
+                    first_seen_at?: string
+                    last_seen_at?: string
+                    resolved_at?: string | null
+                    updated_at?: string
+                }
+            }
+            audit_logs: {
+                Row: {
+                    id: string
+                    actor: string
+                    action: string
+                    entity_type: string
+                    entity_id: string | null
+                    before_state: Json | null
+                    after_state: Json | null
+                    metadata: Json
+                    created_at: string
+                }
+                Insert: {
+                    id?: string
+                    actor: string
+                    action: string
+                    entity_type: string
+                    entity_id?: string | null
+                    before_state?: Json | null
+                    after_state?: Json | null
+                    metadata?: Json
+                    created_at?: string
+                }
+                Update: {
+                    id?: string
+                    actor?: string
+                    action?: string
+                    entity_type?: string
+                    entity_id?: string | null
+                    before_state?: Json | null
+                    after_state?: Json | null
+                    metadata?: Json
+                    created_at?: string
+                }
+            }
         }
         Views: {
             [_ in never]: never
@@ -737,6 +1043,22 @@ export interface Database {
                     error?: string
                     count?: number
                 }
+            }
+            claim_merchant_sync_job: {
+                Args: {
+                    p_provider: string
+                    p_job_type: string
+                    p_lease_owner: string
+                    p_lease_seconds?: number
+                }
+                Returns: Record<string, unknown>[]
+            }
+            cleanup_merchant_3_retention: {
+                Args: {
+                    p_jobs_days?: number
+                    p_audit_days?: number
+                }
+                Returns: Record<string, unknown>
             }
         }
         Enums: {

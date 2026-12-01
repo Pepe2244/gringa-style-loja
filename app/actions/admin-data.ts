@@ -7,22 +7,34 @@ import { createSupabaseAdminClient } from '@/lib/supabase-admin';
 import { clearProductServiceCache, isColumnMissingError } from '@/lib/product-service';
 import { submitToIndexNow } from '@/lib/indexnow';
 import {
+    BRAZIL_SHIPPING_REGIONS,
     isValidGtin,
     MERCHANT_AGE_GROUPS,
     MERCHANT_AVAILABILITIES,
     MERCHANT_COLUMNS,
     MERCHANT_CONDITIONS,
     MERCHANT_GENDERS,
+    MERCHANT_SHIPPING_MODES,
     validateMerchantCatalog,
     type MerchantCatalogDiagnostic,
     type MerchantProductInput,
+    type MerchantShippingMode,
+    type ShippingPolicyRecord,
+    type ShippingPolicyRegionalRate,
 } from '@/lib/merchant';
 import {
     compareLegacyAndModernFeeds,
     type MerchantFeedDiffReport,
 } from '@/lib/merchant-diff';
+import {
+    enqueueAndRunMerchantReadOnlySync,
+    getMerchant3AlphaOverview,
+    saveMerchantIntegrationSettings,
+    type SaveIntegrationInput,
+} from '@/lib/merchant-sync-runner';
 import { siteConfig } from '@/lib/site-config';
 import type { Product } from '@/types';
+import type { Json } from '@/types/database.types';
 import { applyProntaEntregaToTags } from '@/utils/productAvailability';
 import { getCanonicalProductSlug } from '@/utils/slugify';
 
@@ -155,6 +167,32 @@ function optionalPositiveNumber(value: unknown, name: string, max: number): numb
     return num;
 }
 
+function optionalNonNegativeNumber(value: unknown, name: string, max: number): number | null {
+    if (value == null) return null;
+    if (typeof value === 'string' && !value.trim()) return null;
+    if (typeof value !== 'number' && typeof value !== 'string') {
+        throw new Error(`${name} inválido.`);
+    }
+    const num = typeof value === 'number' ? value : Number(value.trim().replace(',', '.'));
+    if (!Number.isFinite(num) || num < 0 || num > max) {
+        throw new Error(`${name} inválido.`);
+    }
+    return Math.round(num * 100) / 100;
+}
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function optionalUuid(value: unknown, name: string): string | null {
+    if (value == null) return null;
+    if (typeof value !== 'string') throw new Error(`${name} inválido.`);
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    if (!UUID_REGEX.test(trimmed)) {
+        throw new Error(`${name} inválido.`);
+    }
+    return trimmed.toLowerCase();
+}
+
 function optionalBoolean(value: unknown, name: string): boolean | null {
     if (value == null) return null;
     if (typeof value !== 'boolean') throw new Error(`${name} inválido.`);
@@ -175,21 +213,29 @@ function validateVariants(value: unknown): { tipo: string; opcoes: string[] } | 
     return { tipo, opcoes };
 }
 
-function isAnyMissingColumnError(error: unknown): boolean {
+function isMissingRelationOrColumnError(error: unknown): boolean {
     if (isColumnMissingError(error)) return true;
     if (!error || typeof error !== 'object') return false;
-    const err = error as { code?: unknown; message?: unknown };
-    if (err.code === 'PGRST204') return true;
-    if (typeof err.message === 'string') {
-        const msg = err.message.toLowerCase();
-        return msg.includes('schema cache') || msg.includes('does not exist');
+    const err = error as { code?: unknown; message?: unknown; details?: unknown };
+    const code = typeof err.code === 'string' ? err.code : '';
+    if (code === '42703' || code === '42P01' || code === 'PGRST204' || code === 'PGRST205') {
+        return true;
     }
-    return false;
+    const combined = [err.message, err.details]
+        .filter((part): part is string => typeof part === 'string')
+        .join(' ')
+        .toLowerCase();
+    return (
+        combined.includes('schema cache') ||
+        combined.includes('does not exist') ||
+        combined.includes('could not find')
+    );
 }
 
 export type MerchantSchemaStatus = {
     ready: boolean;
     missingMigration: boolean;
+    missingLogisticsMigration: boolean;
     missingColumns: string[];
     message: string;
 };
@@ -202,31 +248,93 @@ const MERCHANT_SCHEMA_PROBE_COLUMNS = [
     'custom_label_0',
 ] as const;
 
+const MERCHANT_LOGISTICS_PROBE_COLUMNS = [
+    'shipping_mode',
+    'shipping_rate',
+    'shipping_length',
+    'min_transit_time',
+    'shipping_policy_id',
+] as const;
+
+const MERCHANT_21_LOGISTICS_COLUMNS = [
+    'shipping_mode',
+    'shipping_rate',
+    'shipping_length',
+    'shipping_width',
+    'shipping_height',
+    'min_transit_time',
+    'max_transit_time',
+    'shipping_policy_id',
+] as const;
+
 async function inspectMerchantSchemaStatus(
     client: ReturnType<typeof createSupabaseAdminClient>
 ): Promise<MerchantSchemaStatus> {
-    const { error } = await client
+    const missingColumns: string[] = [];
+    let missingMigration = false;
+    let missingLogisticsMigration = false;
+
+    const { error: merchant20Error } = await client
         .from('produtos')
         .select('merchant_enabled, brand, availability, availability_date, custom_label_0')
         .limit(1);
 
-    if (error) {
-        if (isAnyMissingColumnError(error)) {
-            return {
-                ready: false,
-                missingMigration: true,
-                missingColumns: [...MERCHANT_SCHEMA_PROBE_COLUMNS],
-                message: 'Migração SQL do Merchant 2.0 (20261130000000_merchant_2_0_commercial_fields.sql) pendente no Supabase.',
-            };
+    if (merchant20Error) {
+        if (isMissingRelationOrColumnError(merchant20Error)) {
+            missingMigration = true;
+            missingColumns.push(...MERCHANT_SCHEMA_PROBE_COLUMNS);
+        } else {
+            throw merchant20Error;
         }
-        throw error;
+    }
+
+    const { error: logisticsColError } = await client
+        .from('produtos')
+        .select('shipping_mode, shipping_rate, shipping_length, min_transit_time, shipping_policy_id')
+        .limit(1);
+
+    if (logisticsColError) {
+        if (isMissingRelationOrColumnError(logisticsColError)) {
+            missingLogisticsMigration = true;
+            missingColumns.push(...MERCHANT_LOGISTICS_PROBE_COLUMNS);
+        } else {
+            throw logisticsColError;
+        }
+    }
+
+    const { error: policiesTableError } = await client
+        .from('shipping_policies')
+        .select('id')
+        .limit(1);
+
+    if (policiesTableError) {
+        if (isMissingRelationOrColumnError(policiesTableError)) {
+            missingLogisticsMigration = true;
+            missingColumns.push('shipping_policies');
+        } else {
+            throw policiesTableError;
+        }
+    }
+
+    const ready = !missingMigration && !missingLogisticsMigration;
+    let message = 'Estrutura Merchant 2.0 e Logística 2.1 ativa no Supabase.';
+    if (missingMigration && missingLogisticsMigration) {
+        message =
+            'Migrações SQL do Merchant 2.0 (20261130000000_merchant_2_0_commercial_fields.sql) e Logística 2.1 (20261201000000_merchant_2_1_logistics_and_policies.sql) pendentes no Supabase.';
+    } else if (missingMigration) {
+        message =
+            'Migração SQL do Merchant 2.0 (20261130000000_merchant_2_0_commercial_fields.sql) pendente no Supabase.';
+    } else if (missingLogisticsMigration) {
+        message =
+            'Migração SQL de Logística Merchant 2.1 (20261201000000_merchant_2_1_logistics_and_policies.sql) pendente no Supabase.';
     }
 
     return {
-        ready: true,
-        missingMigration: false,
-        missingColumns: [],
-        message: 'Estrutura Merchant 2.0 ativa no Supabase.',
+        ready,
+        missingMigration,
+        missingLogisticsMigration,
+        missingColumns,
+        message,
     };
 }
 
@@ -523,6 +631,46 @@ export async function saveProduct(input: unknown, id?: number) {
         if (data.shipping_label !== undefined) {
             payload.shipping_label = optionalText(data.shipping_label, 'Etiqueta de frete', 120);
         }
+
+        let shippingModeValue: MerchantShippingMode | null | undefined;
+        if (data.shipping_mode !== undefined) {
+            shippingModeValue = optionalEnum(data.shipping_mode, 'Modalidade de frete', MERCHANT_SHIPPING_MODES);
+            payload.shipping_mode = shippingModeValue;
+        }
+        let shippingRateValue: number | null | undefined;
+        if (data.shipping_rate !== undefined) {
+            shippingRateValue = optionalNonNegativeNumber(data.shipping_rate, 'Valor do frete', 100_000);
+            payload.shipping_rate = shippingRateValue;
+        }
+        if (shippingModeValue === 'fixed' && (shippingRateValue == null || shippingRateValue < 0)) {
+            throw new Error('Frete fixo exige um valor válido (R$ >= 0).');
+        }
+        if (data.shipping_length !== undefined) {
+            payload.shipping_length = optionalPositiveNumber(data.shipping_length, 'Comprimento da embalagem (cm)', 1000);
+        }
+        if (data.shipping_width !== undefined) {
+            payload.shipping_width = optionalPositiveNumber(data.shipping_width, 'Largura da embalagem (cm)', 1000);
+        }
+        if (data.shipping_height !== undefined) {
+            payload.shipping_height = optionalPositiveNumber(data.shipping_height, 'Altura da embalagem (cm)', 1000);
+        }
+        let minTransitTime: number | null | undefined;
+        if (data.min_transit_time !== undefined) {
+            minTransitTime = optionalInt(data.min_transit_time, 'Prazo mínimo de transporte', 0, 365);
+            payload.min_transit_time = minTransitTime;
+        }
+        let maxTransitTime: number | null | undefined;
+        if (data.max_transit_time !== undefined) {
+            maxTransitTime = optionalInt(data.max_transit_time, 'Prazo máximo de transporte', 0, 365);
+            payload.max_transit_time = maxTransitTime;
+        }
+        if (minTransitTime != null && maxTransitTime != null && minTransitTime > maxTransitTime) {
+            throw new Error('Prazo mínimo de transporte não pode ser maior que o prazo máximo.');
+        }
+        if (data.shipping_policy_id !== undefined) {
+            payload.shipping_policy_id = optionalUuid(data.shipping_policy_id, 'Política logística');
+        }
+
         if (data.color !== undefined) {
             payload.color = optionalText(data.color, 'Cor', 100);
         }
@@ -585,36 +733,69 @@ export async function saveProduct(input: unknown, id?: number) {
         let migrationPending = false;
         let warning: string | null = null;
 
-        if (error && isAnyMissingColumnError(error)) {
-            const hasPromoSchedule = payload.inicio_promocao != null || payload.fim_promocao != null;
-            const hasNonDefaultMerchantFields = MERCHANT_COLUMNS.some((col) => {
-                if (!(col in payload)) return false;
-                const value = payload[col];
-                if (col === 'merchant_enabled') return value === false;
-                if (col === 'condition') return value != null && value !== 'new';
-                return value != null;
-            });
+        if (error && isMissingRelationOrColumnError(error)) {
+            const isMerchant21DataPresent =
+                (payload.shipping_mode != null && payload.shipping_mode !== 'manual') ||
+                payload.shipping_rate != null ||
+                payload.shipping_length != null ||
+                payload.shipping_width != null ||
+                payload.shipping_height != null ||
+                payload.min_transit_time != null ||
+                payload.max_transit_time != null ||
+                payload.shipping_policy_id != null;
 
-            if (hasPromoSchedule || hasNonDefaultMerchantFields) {
+            if (isMerchant21DataPresent) {
                 throw new Error(
-                    'MIGRATION_REQUIRED: A migração SQL do Merchant 2.0 (20261130000000_merchant_2_0_commercial_fields.sql) ainda não foi aplicada no Supabase. Os atributos comerciais e datas promocionais NÃO foram descartados; aplique a migração antes de salvá-los.'
+                    'MIGRATION_REQUIRED: A migração SQL de Logística Merchant 2.1 (20261201000000_merchant_2_1_logistics_and_policies.sql) ainda não foi aplicada no Supabase. Os campos de frete, dimensões, trânsito e política logística NÃO foram descartados; aplique a migração antes de salvá-los.'
                 );
             }
 
-            const strippedPayload = { ...payload };
-            delete strippedPayload.inicio_promocao;
-            delete strippedPayload.fim_promocao;
-            for (const col of MERCHANT_COLUMNS) {
-                delete strippedPayload[col];
+            const payloadWithout21 = { ...payload };
+            for (const col of MERCHANT_21_LOGISTICS_COLUMNS) {
+                delete payloadWithout21[col];
             }
-            const fallbackQuery = targetId
-                ? client.from('produtos').update(strippedPayload).eq('id', targetId)
-                : client.from('produtos').insert(strippedPayload);
-            const fallbackRes = await fallbackQuery;
-            error = fallbackRes.error;
+            const retry20Query = targetId
+                ? client.from('produtos').update(payloadWithout21).eq('id', targetId)
+                : client.from('produtos').insert(payloadWithout21);
+            const retry20Res = await retry20Query;
+            error = retry20Res.error;
+
             if (!error) {
                 migrationPending = true;
-                warning = 'Produto salvo apenas com os campos básicos porque a migração SQL do Merchant 2.0 ainda não foi aplicada no Supabase.';
+                warning =
+                    'Produto salvo sem os novos campos de logística porque a migração SQL do Merchant 2.1 ainda não foi aplicada no Supabase.';
+            } else if (isMissingRelationOrColumnError(error)) {
+                const hasPromoSchedule = payload.inicio_promocao != null || payload.fim_promocao != null;
+                const hasNonDefaultMerchantFields = MERCHANT_COLUMNS.some((col) => {
+                    if (!(col in payload)) return false;
+                    const value = payload[col];
+                    if (col === 'merchant_enabled') return value === false;
+                    if (col === 'condition') return value != null && value !== 'new';
+                    if (col === 'shipping_mode') return value != null && value !== 'manual';
+                    return value != null;
+                });
+
+                if (hasPromoSchedule || hasNonDefaultMerchantFields) {
+                    throw new Error(
+                        'MIGRATION_REQUIRED: A migração SQL do Merchant 2.0 (20261130000000_merchant_2_0_commercial_fields.sql) ainda não foi aplicada no Supabase. Os atributos comerciais e datas promocionais NÃO foram descartados; aplique a migração antes de salvá-los.'
+                    );
+                }
+
+                const strippedPayload = { ...payload };
+                delete strippedPayload.inicio_promocao;
+                delete strippedPayload.fim_promocao;
+                for (const col of MERCHANT_COLUMNS) {
+                    delete strippedPayload[col];
+                }
+                const fallbackQuery = targetId
+                    ? client.from('produtos').update(strippedPayload).eq('id', targetId)
+                    : client.from('produtos').insert(strippedPayload);
+                const fallbackRes = await fallbackQuery;
+                error = fallbackRes.error;
+                if (!error) {
+                    migrationPending = true;
+                    warning = 'Produto salvo apenas com os campos básicos porque a migração SQL do Merchant 2.0 ainda não foi aplicada no Supabase.';
+                }
             }
         }
         if (error) throw error;
@@ -634,11 +815,274 @@ export async function saveProduct(input: unknown, id?: number) {
     });
 }
 
+function mapShippingPolicyRow(row: Record<string, unknown>): ShippingPolicyRecord {
+    const rawMode = typeof row.shipping_mode === 'string' ? row.shipping_mode.trim().toLowerCase() : 'manual';
+    const shippingMode: MerchantShippingMode = (MERCHANT_SHIPPING_MODES as readonly string[]).includes(rawMode)
+        ? (rawMode as MerchantShippingMode)
+        : 'manual';
+
+    const rawRates = Array.isArray(row.regional_rates) ? row.regional_rates : [];
+    const regionalRates: ShippingPolicyRegionalRate[] = rawRates
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+        .map((item) => ({
+            region: typeof item.region === 'string' ? item.region : '',
+            rate: item.rate != null && Number.isFinite(Number(item.rate)) ? Number(item.rate) : null,
+            min_transit_time:
+                item.min_transit_time != null && Number.isInteger(Number(item.min_transit_time))
+                    ? Number(item.min_transit_time)
+                    : null,
+            max_transit_time:
+                item.max_transit_time != null && Number.isInteger(Number(item.max_transit_time))
+                    ? Number(item.max_transit_time)
+                    : null,
+            notes: typeof item.notes === 'string' ? item.notes : null,
+        }))
+        .filter((item) => item.region.length > 0);
+
+    return {
+        id: String(row.id ?? ''),
+        name: String(row.name ?? ''),
+        shipping_label: String(row.shipping_label ?? ''),
+        shipping_mode: shippingMode,
+        default_rate: row.default_rate != null && Number.isFinite(Number(row.default_rate)) ? Number(row.default_rate) : null,
+        default_min_transit_time:
+            row.default_min_transit_time != null && Number.isInteger(Number(row.default_min_transit_time))
+                ? Number(row.default_min_transit_time)
+                : null,
+        default_max_transit_time:
+            row.default_max_transit_time != null && Number.isInteger(Number(row.default_max_transit_time))
+                ? Number(row.default_max_transit_time)
+                : null,
+        regional_rates: regionalRates,
+        notes: typeof row.notes === 'string' ? row.notes : null,
+        active: typeof row.active === 'boolean' ? row.active : true,
+    };
+}
+
+async function fetchShippingPoliciesInternal(
+    client: ReturnType<typeof createSupabaseAdminClient>
+): Promise<ShippingPolicyRecord[]> {
+    const { data, error } = await client
+        .from('shipping_policies')
+        .select('*')
+        .order('name', { ascending: true });
+
+    if (error) {
+        if (isMissingRelationOrColumnError(error)) {
+            return [];
+        }
+        throw error;
+    }
+
+    return (data ?? []).map((row) => mapShippingPolicyRow(row as unknown as Record<string, unknown>));
+}
+
+export async function getShippingPolicies(): Promise<AdminResult<ShippingPolicyRecord[]>> {
+    return runAdmin(async (client) => fetchShippingPoliciesInternal(client));
+}
+
+function validateRegionalRates(rawRates: unknown): ShippingPolicyRegionalRate[] {
+    if (rawRates == null) {
+        return BRAZIL_SHIPPING_REGIONS.map((region) => ({
+            region,
+            rate: null,
+            min_transit_time: null,
+            max_transit_time: null,
+            notes: 'A cotar',
+        }));
+    }
+    if (!Array.isArray(rawRates) || rawRates.length > 20) {
+        throw new Error('Tarifas regionais inválidas.');
+    }
+
+    const byRegion = new Map<string, ShippingPolicyRegionalRate>();
+    for (const entry of rawRates) {
+        const item = record(entry);
+        const regionName = text(item.region, 'Região', 60);
+        const rate = optionalNonNegativeNumber(item.rate, `Tarifa (${regionName})`, 100_000);
+        const minTransit = optionalInt(item.min_transit_time, `Trânsito mínimo (${regionName})`, 0, 365);
+        const maxTransit = optionalInt(item.max_transit_time, `Trânsito máximo (${regionName})`, 0, 365);
+        if (minTransit != null && maxTransit != null && minTransit > maxTransit) {
+            throw new Error(`Na região ${regionName}, o prazo mínimo de trânsito não pode ser maior que o máximo.`);
+        }
+        const notes = optionalText(item.notes, `Observações (${regionName})`, 200);
+        byRegion.set(regionName, {
+            region: regionName,
+            rate,
+            min_transit_time: minTransit,
+            max_transit_time: maxTransit,
+            notes,
+        });
+    }
+
+    const ordered: ShippingPolicyRegionalRate[] = [];
+    for (const region of BRAZIL_SHIPPING_REGIONS) {
+        ordered.push(
+            byRegion.get(region) ?? {
+                region,
+                rate: null,
+                min_transit_time: null,
+                max_transit_time: null,
+                notes: 'A cotar',
+            }
+        );
+        byRegion.delete(region);
+    }
+    for (const extra of byRegion.values()) {
+        ordered.push(extra);
+    }
+    return ordered;
+}
+
+export async function saveShippingPolicy(
+    input: unknown,
+    id?: string
+): Promise<AdminResult<ShippingPolicyRecord>> {
+    return runAdmin(async (client) => {
+        const data = record(input);
+        const name = text(data.name, 'Nome da política', 120);
+        const shippingLabel = text(data.shipping_label, 'Grupo logístico (shipping_label)', 120);
+        const shippingMode =
+            optionalEnum(data.shipping_mode, 'Modalidade de frete', MERCHANT_SHIPPING_MODES) ?? 'manual';
+        const defaultRate = optionalNonNegativeNumber(data.default_rate, 'Tarifa padrão (R$)', 100_000);
+        if (shippingMode === 'fixed' && (defaultRate == null || defaultRate < 0)) {
+            throw new Error('Frete fixo exige uma tarifa padrão válida (R$ >= 0).');
+        }
+        const defaultMinTransit = optionalInt(data.default_min_transit_time, 'Trânsito padrão mínimo', 0, 365);
+        const defaultMaxTransit = optionalInt(data.default_max_transit_time, 'Trânsito padrão máximo', 0, 365);
+        if (defaultMinTransit != null && defaultMaxTransit != null && defaultMinTransit > defaultMaxTransit) {
+            throw new Error('Trânsito mínimo padrão não pode ser maior que o trânsito máximo padrão.');
+        }
+
+        const regionalRates = validateRegionalRates(data.regional_rates);
+        const notes = optionalText(data.notes, 'Observações', 1000);
+        const active = data.active === undefined ? true : booleanValue(data.active, 'Ativa');
+
+        const policyId = id !== undefined ? optionalUuid(id, 'ID da política') : null;
+        if (id !== undefined && !policyId) {
+            throw new Error('ID da política inválido.');
+        }
+
+        const payload = {
+            name,
+            shipping_label: shippingLabel,
+            shipping_mode: shippingMode,
+            default_rate: defaultRate,
+            default_min_transit_time: defaultMinTransit,
+            default_max_transit_time: defaultMaxTransit,
+            regional_rates: regionalRates as unknown as Json,
+            notes,
+            active,
+        };
+
+        const query = policyId
+            ? client.from('shipping_policies').update(payload).eq('id', policyId).select('*').single()
+            : client.from('shipping_policies').insert(payload).select('*').single();
+
+        const { data: savedRow, error } = await query;
+        if (error) {
+            if (isMissingRelationOrColumnError(error)) {
+                throw new Error(
+                    'MIGRATION_REQUIRED: A tabela shipping_policies ainda não existe no Supabase. Aplique a migração 20261201000000_merchant_2_1_logistics_and_policies.sql.'
+                );
+            }
+            throw error;
+        }
+
+        revalidateProducts();
+        return mapShippingPolicyRow(savedRow as unknown as Record<string, unknown>);
+    });
+}
+
+export async function bulkUpdateProductLogistics(
+    input: unknown
+): Promise<AdminResult<{ updatedCount: number }>> {
+    return runAdmin(async (client) => {
+        const data = record(input);
+        if (!Array.isArray(data.productIds) || data.productIds.length === 0 || data.productIds.length > 100) {
+            throw new Error('Selecione entre 1 e 100 produtos para atualização em massa.');
+        }
+        const productIds = Array.from(new Set(data.productIds.map((item) => positiveId(Number(item)))));
+
+        const patch: Record<string, unknown> = {};
+
+        let shippingMode: MerchantShippingMode | null | undefined;
+        if (data.shipping_mode !== undefined) {
+            shippingMode = optionalEnum(data.shipping_mode, 'Modalidade de frete', MERCHANT_SHIPPING_MODES);
+            patch.shipping_mode = shippingMode;
+        }
+        let shippingRate: number | null | undefined;
+        if (data.shipping_rate !== undefined) {
+            shippingRate = optionalNonNegativeNumber(data.shipping_rate, 'Valor do frete', 100_000);
+            patch.shipping_rate = shippingRate;
+        }
+        if (shippingMode === 'fixed' && (shippingRate == null || shippingRate < 0)) {
+            throw new Error('Frete fixo exige um valor válido (R$ >= 0).');
+        }
+        if (data.shipping_label !== undefined) {
+            patch.shipping_label = optionalText(data.shipping_label, 'Grupo logístico (shipping_label)', 120);
+        }
+        if (data.shipping_policy_id !== undefined) {
+            patch.shipping_policy_id = optionalUuid(data.shipping_policy_id, 'Política logística');
+        }
+
+        let minHandling: number | null | undefined;
+        if (data.min_handling_time !== undefined) {
+            minHandling = optionalInt(data.min_handling_time, 'Preparação mínima', 0, 365);
+            patch.min_handling_time = minHandling;
+        }
+        let maxHandling: number | null | undefined;
+        if (data.max_handling_time !== undefined) {
+            maxHandling = optionalInt(data.max_handling_time, 'Preparação máxima', 0, 365);
+            patch.max_handling_time = maxHandling;
+        }
+        if (minHandling != null && maxHandling != null && minHandling > maxHandling) {
+            throw new Error('Preparação mínima não pode ser maior que a preparação máxima.');
+        }
+
+        let minTransit: number | null | undefined;
+        if (data.min_transit_time !== undefined) {
+            minTransit = optionalInt(data.min_transit_time, 'Transporte mínimo', 0, 365);
+            patch.min_transit_time = minTransit;
+        }
+        let maxTransit: number | null | undefined;
+        if (data.max_transit_time !== undefined) {
+            maxTransit = optionalInt(data.max_transit_time, 'Transporte máximo', 0, 365);
+            patch.max_transit_time = maxTransit;
+        }
+        if (minTransit != null && maxTransit != null && minTransit > maxTransit) {
+            throw new Error('Transporte mínimo não pode ser maior que o transporte máximo.');
+        }
+
+        if (Object.keys(patch).length === 0) {
+            throw new Error('Selecione ao menos um campo logístico para aplicar em massa.');
+        }
+
+        const { error } = await client
+            .from('produtos')
+            .update(patch)
+            .in('id', productIds);
+
+        if (error) {
+            if (isMissingRelationOrColumnError(error)) {
+                throw new Error(
+                    'MIGRATION_REQUIRED: A migração SQL de Logística Merchant 2.1 (20261201000000_merchant_2_1_logistics_and_policies.sql) ainda não foi aplicada no Supabase.'
+                );
+            }
+            throw error;
+        }
+
+        revalidateProducts();
+        return { updatedCount: productIds.length };
+    });
+}
+
 export async function getMerchantDiagnosticsData(): Promise<
     AdminResult<{
         diagnostic: MerchantCatalogDiagnostic;
         feedDiff: MerchantFeedDiffReport;
         schemaStatus: MerchantSchemaStatus;
+        shippingPolicies: ShippingPolicyRecord[];
     }>
 > {
     return runAdmin(async (client) => {
@@ -664,15 +1108,25 @@ export async function getMerchantDiagnosticsData(): Promise<
             return produtos;
         };
 
-        const [schemaStatus, produtos, activeCampaign] = await Promise.all([
+        const [schemaStatus, produtos, activeCampaign, shippingPolicies] = await Promise.all([
             inspectMerchantSchemaStatus(client),
             fetchAllProducts(),
             getActiveCampaign(),
+            fetchShippingPoliciesInternal(client),
         ]);
+
+        const shippingPoliciesById = new Map<string, ShippingPolicyRecord>();
+        const shippingPoliciesByLabel = new Map<string, ShippingPolicyRecord>();
+        for (const policy of shippingPolicies) {
+            if (policy.id) shippingPoliciesById.set(policy.id, policy);
+            if (policy.shipping_label) shippingPoliciesByLabel.set(policy.shipping_label, policy);
+        }
 
         const diagnostic = validateMerchantCatalog(produtos, {
             siteUrl: siteConfig.appUrl,
             activeCampaign,
+            shippingPoliciesById,
+            shippingPoliciesByLabel,
         });
         const feedDiff = compareLegacyAndModernFeeds(produtos, {
             siteUrl: siteConfig.appUrl,
@@ -680,7 +1134,7 @@ export async function getMerchantDiagnosticsData(): Promise<
             expandVariants: false,
         });
 
-        return { diagnostic, feedDiff, schemaStatus };
+        return { diagnostic, feedDiff, schemaStatus, shippingPolicies };
     });
 }
 
@@ -1091,5 +1545,28 @@ export async function updateParticipantStatus(id: number, status: 'pago' | 'canc
         revalidatePath('/rifa', 'page');
         revalidatePath('/acompanhar-rifa', 'page');
         revalidatePath('/admin', 'layout');
+    });
+}
+
+export async function getMerchant3AlphaOverviewAction() {
+    return runAdmin(async (client) => getMerchant3AlphaOverview(client));
+}
+
+export async function saveMerchant3IntegrationAction(input: SaveIntegrationInput) {
+    return runAdmin(async (client) => {
+        const result = await saveMerchantIntegrationSettings(client, input, 'admin_session');
+        revalidatePath('/admin', 'layout');
+        return result;
+    });
+}
+
+export async function runMerchant3ReadOnlySyncAction() {
+    return runAdmin(async (client) => {
+        const result = await enqueueAndRunMerchantReadOnlySync(client, {
+            actor: 'admin_session',
+            trigger: 'admin_manual',
+        });
+        revalidatePath('/admin', 'layout');
+        return result;
     });
 }
