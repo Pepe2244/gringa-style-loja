@@ -741,6 +741,8 @@ export interface Database {
                     gsc_site_url: string | null
                     ga4_property_id: string | null
                     config: Json
+                    last_fencing_token: number
+                    last_synced_account_id: string | null
                     last_sync_at: string | null
                     last_error: string | null
                     created_at: string
@@ -755,6 +757,8 @@ export interface Database {
                     gsc_site_url?: string | null
                     ga4_property_id?: string | null
                     config?: Json
+                    last_fencing_token?: number
+                    last_synced_account_id?: string | null
                     last_sync_at?: string | null
                     last_error?: string | null
                     created_at?: string
@@ -769,6 +773,8 @@ export interface Database {
                     gsc_site_url?: string | null
                     ga4_property_id?: string | null
                     config?: Json
+                    last_fencing_token?: number
+                    last_synced_account_id?: string | null
                     last_sync_at?: string | null
                     last_error?: string | null
                     created_at?: string
@@ -788,6 +794,7 @@ export interface Database {
                     lease_owner: string | null
                     lease_expires_at: string | null
                     locked_at: string | null
+                    fencing_token: number
                     payload: Json
                     result_summary: Json | null
                     error_message: string | null
@@ -809,6 +816,7 @@ export interface Database {
                     lease_owner?: string | null
                     lease_expires_at?: string | null
                     locked_at?: string | null
+                    fencing_token?: number
                     payload?: Json
                     result_summary?: Json | null
                     error_message?: string | null
@@ -830,6 +838,7 @@ export interface Database {
                     lease_owner?: string | null
                     lease_expires_at?: string | null
                     locked_at?: string | null
+                    fencing_token?: number
                     payload?: Json
                     result_summary?: Json | null
                     error_message?: string | null
@@ -843,11 +852,13 @@ export interface Database {
             merchant_product_status: {
                 Row: {
                     produto_id: number
+                    account_id: string
                     google_offer_id: string
                     google_product_name: string | null
                     approval_status: 'approved' | 'disapproved' | 'pending' | 'limited' | 'unknown'
                     destination_statuses: Json
                     item_issues_count: number
+                    fencing_token: number
                     last_synced_hash: string | null
                     last_google_sync_at: string | null
                     raw_status_summary: Json
@@ -856,11 +867,13 @@ export interface Database {
                 }
                 Insert: {
                     produto_id: number
+                    account_id?: string
                     google_offer_id: string
                     google_product_name?: string | null
                     approval_status?: 'approved' | 'disapproved' | 'pending' | 'limited' | 'unknown'
                     destination_statuses?: Json
                     item_issues_count?: number
+                    fencing_token?: number
                     last_synced_hash?: string | null
                     last_google_sync_at?: string | null
                     raw_status_summary?: Json
@@ -869,11 +882,13 @@ export interface Database {
                 }
                 Update: {
                     produto_id?: number
+                    account_id?: string
                     google_offer_id?: string
                     google_product_name?: string | null
                     approval_status?: 'approved' | 'disapproved' | 'pending' | 'limited' | 'unknown'
                     destination_statuses?: Json
                     item_issues_count?: number
+                    fencing_token?: number
                     last_synced_hash?: string | null
                     last_google_sync_at?: string | null
                     raw_status_summary?: Json
@@ -886,6 +901,9 @@ export interface Database {
                     id: string
                     produto_id: number | null
                     scope_key: string
+                    account_id: string
+                    reporting_context: string
+                    issue_key: string
                     source: 'local_audit' | 'google_merchant_api' | 'search_console' | 'commerce_readiness'
                     code: string
                     severity: 'error' | 'warning' | 'info'
@@ -894,6 +912,7 @@ export interface Database {
                     detail: string | null
                     resolution_hint: string | null
                     status: 'open' | 'resolved' | 'ignored'
+                    fencing_token: number
                     first_seen_at: string
                     last_seen_at: string
                     resolved_at: string | null
@@ -903,6 +922,9 @@ export interface Database {
                     id?: string
                     produto_id?: number | null
                     scope_key: string
+                    account_id?: string
+                    reporting_context?: string
+                    issue_key: string
                     source: 'local_audit' | 'google_merchant_api' | 'search_console' | 'commerce_readiness'
                     code: string
                     severity: 'error' | 'warning' | 'info'
@@ -911,6 +933,7 @@ export interface Database {
                     detail?: string | null
                     resolution_hint?: string | null
                     status?: 'open' | 'resolved' | 'ignored'
+                    fencing_token?: number
                     first_seen_at?: string
                     last_seen_at?: string
                     resolved_at?: string | null
@@ -920,6 +943,9 @@ export interface Database {
                     id?: string
                     produto_id?: number | null
                     scope_key?: string
+                    account_id?: string
+                    reporting_context?: string
+                    issue_key?: string
                     source?: 'local_audit' | 'google_merchant_api' | 'search_console' | 'commerce_readiness'
                     code?: string
                     severity?: 'error' | 'warning' | 'info'
@@ -928,6 +954,7 @@ export interface Database {
                     detail?: string | null
                     resolution_hint?: string | null
                     status?: 'open' | 'resolved' | 'ignored'
+                    fencing_token?: number
                     first_seen_at?: string
                     last_seen_at?: string
                     resolved_at?: string | null
@@ -1052,6 +1079,37 @@ export interface Database {
                     p_lease_seconds?: number
                 }
                 Returns: Record<string, unknown>[]
+            }
+            renew_merchant_sync_lease: {
+                Args: {
+                    p_job_id: string
+                    p_lease_owner: string
+                    p_fencing_token: number
+                    p_lease_seconds?: number
+                }
+                Returns: boolean
+            }
+            commit_merchant_readonly_sync_result: {
+                Args: {
+                    p_job_id: string
+                    p_lease_owner: string
+                    p_fencing_token: number
+                    p_account_id: string
+                    p_statuses: Json
+                    p_issues: Json
+                    p_allow_issue_reconciliation: boolean
+                    p_result_summary: Json
+                }
+                Returns: Record<string, unknown>
+            }
+            fail_merchant_sync_job: {
+                Args: {
+                    p_job_id: string
+                    p_lease_owner: string
+                    p_fencing_token: number
+                    p_error_message: string
+                }
+                Returns: Record<string, unknown>
             }
             cleanup_merchant_3_retention: {
                 Args: {

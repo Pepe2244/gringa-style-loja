@@ -1,43 +1,38 @@
 import 'server-only';
 
-import { randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
     getGoogleAccessToken,
     getGoogleAuthConfigStatus,
     GOOGLE_MERCHANT_READONLY_SCOPES,
-    redactSensitiveText,
     type GoogleAuthConfigStatus,
 } from '@/lib/google-auth';
 import { createScopedGoogleTokenCache, getUpstashStatusSummary } from '@/lib/google-oauth-redis-cache';
-import {
-    fetchMerchantAccountProducts,
-    listMerchantDataSources,
-    mapGoogleProductToStatusAndIssues,
-    type GoogleMerchantDataSourceRecord,
-    type LocalCatalogProductRef,
-    type MerchantSyncMode,
-} from '@/lib/merchant-api-client';
+import type { LocalCatalogProductRef, MerchantSyncMode } from '@/lib/merchant-api-client';
 import {
     evaluateCommerceReadiness,
     type CommerceReadinessReport,
 } from '@/lib/merchant-commerce-readiness';
+import { isMerchant3AlphaFeatureEnabled, sanitizeAuditState } from '@/lib/merchant-sync-core';
 import {
-    buildIssueScopeKey,
-    buildSyncIdempotencyKey,
-    isMerchant3AlphaFeatureEnabled,
-    resolveJobFailureTransition,
-    sanitizeAuditState,
-} from '@/lib/merchant-sync-core';
+    executeMerchantReadOnlySync,
+    type MerchantSyncPersistenceAdapter,
+    type RunMerchantReadOnlySyncOptions,
+    type RunMerchantReadOnlySyncResult,
+} from '@/lib/merchant-sync-executor';
 import type { MerchantProductInput, ShippingPolicyRecord } from '@/lib/merchant';
 import { siteConfig } from '@/lib/site-config';
 
 export const ALPHA_WRITE_LOCKED = true as const;
-export { isMerchant3AlphaFeatureEnabled };
+export {
+    isMerchant3AlphaFeatureEnabled,
+    type RunMerchantReadOnlySyncOptions,
+    type RunMerchantReadOnlySyncResult,
+};
 
 export function isMissingMerchant3RelationError(error: unknown): boolean {
     if (!error || typeof error !== 'object') return false;
-    const err = error as { code?: unknown; message?: unknown; details?: unknown };
+    const err = error as { code?: unknown; message?: unknown };
     const code = typeof err.code === 'string' ? err.code : '';
     const message = typeof err.message === 'string' ? err.message.toLowerCase() : '';
     return (
@@ -76,6 +71,8 @@ export interface MerchantIssueView {
     id: string;
     produto_id: number | null;
     scope_key: string;
+    account_id?: string;
+    reporting_context?: string;
     source: string;
     code: string;
     severity: 'error' | 'warning' | 'info';
@@ -95,6 +92,7 @@ export interface MerchantSyncJobView {
     status: string;
     attempts: number;
     max_attempts: number;
+    fencing_token?: number;
     result_summary: Record<string, unknown> | null;
     error_message: string | null;
     created_by: string | null;
@@ -175,18 +173,18 @@ async function recordAuditLogSafe(
         metadata?: Record<string, unknown>;
     }
 ): Promise<void> {
-    try {
-        await client.from('audit_logs').insert({
-            actor: entry.actor,
-            action: entry.action,
-            entity_type: entry.entity_type,
-            entity_id: entry.entity_id ?? null,
-            before_state: sanitizeAuditState(entry.before_state ?? null),
-            after_state: sanitizeAuditState(entry.after_state ?? null),
-            metadata: sanitizeAuditState(entry.metadata ?? {}),
-        });
-    } catch (error) {
-        console.warn('[Merchant3Alpha] Falha não-bloqueante ao gravar audit_logs:', error);
+    const { error } = await client.from('audit_logs').insert({
+        actor: entry.actor,
+        action: entry.action,
+        entity_type: entry.entity_type,
+        entity_id: entry.entity_id ?? null,
+        before_state: sanitizeAuditState(entry.before_state ?? null),
+        after_state: sanitizeAuditState(entry.after_state ?? null),
+        metadata: sanitizeAuditState(entry.metadata ?? {}),
+    });
+
+    if (error) {
+        console.warn('[Merchant3Alpha] Falha não-bloqueante ao gravar audit_logs:', error.message);
     }
 }
 
@@ -220,6 +218,10 @@ export async function getMerchant3AlphaOverview(
 
     if (productsRes.error) {
         throw productsRes.error;
+    }
+
+    if (policiesRes.error && !isMissingMerchant3RelationError(policiesRes.error)) {
+        throw policiesRes.error;
     }
 
     const products = (productsRes.data || []) as MerchantProductInput[];
@@ -496,323 +498,64 @@ export async function saveMerchantIntegrationSettings(
     };
 }
 
-export interface RunMerchantReadOnlySyncOptions {
-    actor: string;
-    trigger: 'admin_manual' | 'cron';
-    bucketKey?: string;
-}
-
-export interface RunMerchantReadOnlySyncResult {
-    jobId: string;
-    status: 'succeeded' | 'skipped_locked' | 'failed';
-    productsFetched: number;
-    matchedLocalProducts: number;
-    unmatchedGoogleProducts: number;
-    openIssuesSynced: number;
-    issuesResolved: number;
-    dataSourcesFound: number;
-    message: string;
+function buildSupabasePersistenceAdapter(client: SupabaseClient): MerchantSyncPersistenceAdapter {
+    return {
+        async getIntegration() {
+            const { data, error } = await client
+                .from('merchant_integrations')
+                .select('*')
+                .eq('provider', 'google_merchant')
+                .maybeSingle();
+            return { data, error };
+        },
+        async enqueueJob(input) {
+            const { data, error } = await client
+                .from('merchant_sync_jobs')
+                .upsert(input, { onConflict: 'idempotency_key', ignoreDuplicates: true })
+                .select('id')
+                .maybeSingle();
+            return { data, error };
+        },
+        async claimJob(params) {
+            const { data, error } = await client.rpc('claim_merchant_sync_job', params);
+            return { data, error };
+        },
+        async renewLease(params) {
+            const { data, error } = await client.rpc('renew_merchant_sync_lease', params);
+            return { data: typeof data === 'boolean' ? data : null, error };
+        },
+        async listLocalProducts() {
+            const { data, error } = await client.from('produtos').select('id, nome, item_group_id');
+            return { data: (data || []) as LocalCatalogProductRef[], error };
+        },
+        async commitSyncResult(params) {
+            const { data, error } = await client.rpc('commit_merchant_readonly_sync_result', params);
+            return { data, error };
+        },
+        async failJob(params) {
+            const { data, error } = await client.rpc('fail_merchant_sync_job', params);
+            return { data, error };
+        },
+        async insertAuditLog(entry) {
+            const { error } = await client.from('audit_logs').insert(entry);
+            return { error };
+        },
+    };
 }
 
 export async function enqueueAndRunMerchantReadOnlySync(
     client: SupabaseClient,
     options: RunMerchantReadOnlySyncOptions
 ): Promise<RunMerchantReadOnlySyncResult> {
-    if (!isMerchant3AlphaFeatureEnabled()) {
-        throw new Error('Feature flag MERCHANT_3_ALPHA_ENABLED está desativada.');
-    }
-
-    const authStatus = getGoogleAuthConfigStatus();
-    if (!authStatus.configured) {
-        throw new Error(
-            authStatus.error ||
-                'Conta de Serviço Google não configurada. Configure GOOGLE_SERVICE_ACCOUNT_JSON nos secrets antes de sincronizar.'
-        );
-    }
-
-    const integrationRes = await client
-        .from('merchant_integrations')
-        .select('*')
-        .eq('provider', 'google_merchant')
-        .maybeSingle();
-
-    if (integrationRes.error) {
-        throw integrationRes.error;
-    }
-
-    const integration = integrationRes.data;
-    if (!integration || !integration.enabled) {
-        throw new Error('Integração Google Merchant 3.0 Alpha está desativada no painel.');
-    }
-
-    const accountId = integration.merchant_account_id?.trim();
-    if (!accountId) {
-        throw new Error('Merchant Account ID não configurado em merchant_integrations.');
-    }
-
-    // Garantia explícita: na Alpha, mesmo que o banco contivesse outro valor, forçamos somente leitura.
-    const enforcedSyncMode: MerchantSyncMode = 'xml_primary_api_readonly';
-    const now = new Date();
-    const minuteBucket =
-        options.bucketKey ||
-        `${now.toISOString().slice(0, 16)}:${randomUUID().slice(0, 8)}`;
-    const idempotencyKey = buildSyncIdempotencyKey(
-        'google_merchant',
-        'readonly_pull',
-        minuteBucket
-    );
-
-    const { data: queuedJob, error: queueError } = await client
-        .from('merchant_sync_jobs')
-        .upsert(
-            {
-                provider: 'google_merchant',
-                job_type: 'readonly_pull',
-                idempotency_key: idempotencyKey,
-                status: 'queued',
-                max_attempts: 3,
-                next_run_at: now.toISOString(),
-                payload: {
-                    trigger: options.trigger,
-                    sync_mode: enforcedSyncMode,
-                    account_id: accountId,
-                },
-                created_by: options.actor,
-            },
-            { onConflict: 'idempotency_key', ignoreDuplicates: true }
-        )
-        .select('id')
-        .maybeSingle();
-
-    if (queueError) {
-        throw queueError;
-    }
-
-    const leaseOwner = `${options.trigger}:${randomUUID()}`;
-    const { data: claimedRows, error: claimError } = await client.rpc(
-        'claim_merchant_sync_job',
-        {
-            p_provider: 'google_merchant',
-            p_job_type: 'readonly_pull',
-            p_lease_owner: leaseOwner,
-            p_lease_seconds: 120,
-        }
-    );
-
-    if (claimError) {
-        throw claimError;
-    }
-
-    const claimedJob = Array.isArray(claimedRows) && claimedRows.length > 0 ? claimedRows[0] : null;
-    if (!claimedJob) {
-        return {
-            jobId: queuedJob?.id || idempotencyKey,
-            status: 'skipped_locked',
-            productsFetched: 0,
-            matchedLocalProducts: 0,
-            unmatchedGoogleProducts: 0,
-            openIssuesSynced: 0,
-            issuesResolved: 0,
-            dataSourcesFound: 0,
-            message: 'Já existe uma sincronização em andamento ou aguardando janela de retry.',
-        };
-    }
-
-    const jobId = String(claimedJob.id);
-    const attempts = Number(claimedJob.attempts || 1);
-    const maxAttempts = Number(claimedJob.max_attempts || 3);
-
-    try {
-        const tokenCache = createScopedGoogleTokenCache();
-        const { accessToken } = await getGoogleAccessToken({
-            scopes: GOOGLE_MERCHANT_READONLY_SCOPES,
-            cache: tokenCache,
-        });
-
-        const [{ products: googleProducts }, dataSources, localProductsRes] = await Promise.all([
-            fetchMerchantAccountProducts({
-                accountId,
-                accessToken,
-                syncMode: enforcedSyncMode,
-            }),
-            listMerchantDataSources({
-                accountId,
-                accessToken,
-                syncMode: enforcedSyncMode,
-            }).catch((): GoogleMerchantDataSourceRecord[] => []),
-            client.from('produtos').select('id, nome, item_group_id'),
-        ]);
-
-        if (localProductsRes.error) {
-            throw localProductsRes.error;
-        }
-
-        const localProducts = (localProductsRes.data || []) as LocalCatalogProductRef[];
-        const syncTimestamp = new Date().toISOString();
-
-        const statusRowsToUpsert = [];
-        const issuesToUpsert = [];
-        const activeIssueCompositeKeys = new Set<string>();
-        let unmatchedGoogleProducts = 0;
-
-        for (const googleProduct of googleProducts) {
-            const mapped = mapGoogleProductToStatusAndIssues(googleProduct, localProducts);
-            if (mapped.statusRow) {
-                statusRowsToUpsert.push({
-                    ...mapped.statusRow,
-                    last_google_sync_at: syncTimestamp,
-                });
-            } else {
-                unmatchedGoogleProducts += 1;
-            }
-
-            for (const issue of mapped.issues) {
-                const composite = `${issue.scope_key}::${issue.source}::${issue.code}`;
-                if (activeIssueCompositeKeys.has(composite)) continue;
-                activeIssueCompositeKeys.add(composite);
-                issuesToUpsert.push({
-                    ...issue,
-                    status: 'open',
-                    last_seen_at: syncTimestamp,
-                    resolved_at: null,
-                });
-            }
-        }
-
-        if (statusRowsToUpsert.length > 0) {
-            const { error: statusUpsertError } = await client
-                .from('merchant_product_status')
-                .upsert(statusRowsToUpsert, { onConflict: 'produto_id' });
-            if (statusUpsertError) throw statusUpsertError;
-        }
-
-        if (issuesToUpsert.length > 0) {
-            const { error: issueUpsertError } = await client
-                .from('merchant_issues')
-                .upsert(issuesToUpsert, { onConflict: 'scope_key,source,code' });
-            if (issueUpsertError) throw issueUpsertError;
-        }
-
-        // Resolve previously open Google Merchant API issues that no longer appear
-        const existingOpenRes = await client
-            .from('merchant_issues')
-            .select('id, produto_id, scope_key, source, code')
-            .eq('source', 'google_merchant_api')
-            .eq('status', 'open');
-
-        if (existingOpenRes.error) throw existingOpenRes.error;
-
-        const idsToResolve = (existingOpenRes.data || [])
-            .filter((row) => {
-                const scopeKey = row.scope_key || buildIssueScopeKey(row.produto_id);
-                const composite = `${scopeKey}::${row.source}::${row.code}`;
-                return !activeIssueCompositeKeys.has(composite);
-            })
-            .map((row) => row.id);
-
-        if (idsToResolve.length > 0) {
-            const { error: resolveError } = await client
-                .from('merchant_issues')
-                .update({
-                    status: 'resolved',
-                    resolved_at: syncTimestamp,
-                })
-                .in('id', idsToResolve);
-            if (resolveError) throw resolveError;
-        }
-
-        const resultSummary = {
-            productsFetched: googleProducts.length,
-            matchedLocalProducts: statusRowsToUpsert.length,
-            unmatchedGoogleProducts,
-            openIssuesSynced: issuesToUpsert.length,
-            issuesResolved: idsToResolve.length,
-            dataSourcesFound: dataSources.length,
-            syncMode: enforcedSyncMode,
-        };
-
-        await Promise.all([
-            client
-                .from('merchant_sync_jobs')
-                .update({
-                    status: 'succeeded',
-                    lease_owner: null,
-                    lease_expires_at: null,
-                    locked_at: null,
-                    finished_at: syncTimestamp,
-                    result_summary: resultSummary,
-                    error_message: null,
-                })
-                .eq('id', jobId),
-            client
-                .from('merchant_integrations')
-                .update({
-                    last_sync_at: syncTimestamp,
-                    last_error: null,
-                })
-                .eq('provider', 'google_merchant'),
-        ]);
-
-        await recordAuditLogSafe(client, {
-            actor: options.actor,
-            action: 'merchant_3_readonly_sync_succeeded',
-            entity_type: 'merchant_sync_jobs',
-            entity_id: jobId,
-            after_state: resultSummary,
-            metadata: { trigger: options.trigger },
-        });
-
-        return {
-            jobId,
-            status: 'succeeded',
-            ...resultSummary,
-            message: `Consulta somente leitura concluída: ${googleProducts.length} produto(s) no Google, ${statusRowsToUpsert.length} associado(s) ao catálogo local.`,
-        };
-    } catch (error) {
-        const safeError = redactSensitiveText(
-            error instanceof Error ? error.message : 'Erro na sincronização Merchant API.'
-        );
-        const transition = resolveJobFailureTransition({
-            attempts,
-            maxAttempts,
-            errorMessage: safeError,
-        });
-
-        await Promise.all([
-            client
-                .from('merchant_sync_jobs')
-                .update({
-                    status: transition.nextStatus,
-                    next_run_at: transition.nextRunAt ?? new Date().toISOString(),
-                    lease_owner: null,
-                    lease_expires_at: null,
-                    locked_at: null,
-                    finished_at: transition.finishedAt,
-                    error_message: transition.errorMessage,
-                })
-                .eq('id', jobId),
-            client
-                .from('merchant_integrations')
-                .update({
-                    last_error: safeError,
-                })
-                .eq('provider', 'google_merchant'),
-        ]);
-
-        await recordAuditLogSafe(client, {
-            actor: options.actor,
-            action: 'merchant_3_readonly_sync_failed',
-            entity_type: 'merchant_sync_jobs',
-            entity_id: jobId,
-            after_state: {
-                status: transition.nextStatus,
-                attempts,
-                maxAttempts,
-                error: safeError,
-            },
-            metadata: { trigger: options.trigger },
-        });
-
-        throw new Error(safeError);
-    }
+    const adapter = buildSupabasePersistenceAdapter(client);
+    return executeMerchantReadOnlySync(adapter, options, {
+        getAccessToken: async () => {
+            const tokenCache = createScopedGoogleTokenCache();
+            const tokenResult = await getGoogleAccessToken({
+                scopes: GOOGLE_MERCHANT_READONLY_SCOPES,
+                cache: tokenCache,
+            });
+            return tokenResult.accessToken;
+        },
+    });
 }

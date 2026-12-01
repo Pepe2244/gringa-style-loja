@@ -1,12 +1,13 @@
 -- Migration: 20261205000000_merchant_3_0_alpha_core.sql
--- Description: Additive & idempotent foundation for Merchant Center 3.0 Alpha.
---              Creates merchant_integrations, merchant_sync_jobs (with atomic concurrency lock,
---              lease recovery & exponential backoff RPC), merchant_product_status,
---              merchant_issues (safe uniqueness for NULL produto_id via scope_key), audit_logs,
---              strict service_role-only RLS, and retention cleanup RPC.
+-- Description: Additive & idempotent foundation for Merchant Center 3.0 Alpha / Alpha.2.
+--              Includes monotonic fencing tokens, atomic concurrency lock, lease renewal &
+--              recovery, exponential backoff, transactional persistence RPC protecting
+--              merchant_product_status / merchant_issues / merchant_integrations / merchant_sync_jobs,
+--              NULL-safe multi-context uniqueness in merchant_issues, audit_logs, strict
+--              service_role-only RLS, and retention cleanup RPC.
 -- Note: Preserves 100% of existing Merchant 2.0 and 2.1 tables and columns.
 
--- 1. Shared updated_at trigger helper for Merchant 3.0 tables
+-- 1. Shared updated_at trigger helper & monotonic fencing sequence
 CREATE OR REPLACE FUNCTION public.set_merchant_3_updated_at() RETURNS trigger
 LANGUAGE plpgsql
 AS $$
@@ -15,6 +16,14 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+
+CREATE SEQUENCE IF NOT EXISTS public.merchant_sync_fencing_seq
+    AS BIGINT
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
 
 -- 2. public.merchant_integrations (configuration & sync_mode governance; NEVER stores secrets)
 CREATE TABLE IF NOT EXISTS public.merchant_integrations (
@@ -26,6 +35,8 @@ CREATE TABLE IF NOT EXISTS public.merchant_integrations (
     gsc_site_url TEXT,
     ga4_property_id TEXT,
     config JSONB NOT NULL DEFAULT '{}'::jsonb,
+    last_fencing_token BIGINT NOT NULL DEFAULT 0,
+    last_synced_account_id TEXT,
     last_sync_at TIMESTAMPTZ,
     last_error TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
@@ -35,6 +46,10 @@ CREATE TABLE IF NOT EXISTS public.merchant_integrations (
     CONSTRAINT chk_merchant_integrations_sync_mode
         CHECK (sync_mode IN ('xml_primary_api_readonly', 'xml_primary_api_supplemental', 'api_primary'))
 );
+
+ALTER TABLE public.merchant_integrations
+    ADD COLUMN IF NOT EXISTS last_fencing_token BIGINT NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS last_synced_account_id TEXT;
 
 DROP TRIGGER IF EXISTS trg_merchant_integrations_updated_at ON public.merchant_integrations;
 CREATE TRIGGER trg_merchant_integrations_updated_at
@@ -56,7 +71,7 @@ VALUES (
 )
 ON CONFLICT (provider) DO NOTHING;
 
--- 3. public.merchant_sync_jobs (idempotent queue + lease + atomic lock + backoff)
+-- 3. public.merchant_sync_jobs (idempotent queue + lease + fencing token + atomic lock + backoff)
 CREATE TABLE IF NOT EXISTS public.merchant_sync_jobs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     provider TEXT NOT NULL,
@@ -69,6 +84,7 @@ CREATE TABLE IF NOT EXISTS public.merchant_sync_jobs (
     lease_owner TEXT,
     lease_expires_at TIMESTAMPTZ,
     locked_at TIMESTAMPTZ,
+    fencing_token BIGINT NOT NULL DEFAULT 0,
     payload JSONB NOT NULL DEFAULT '{}'::jsonb,
     result_summary JSONB,
     error_message TEXT,
@@ -82,6 +98,9 @@ CREATE TABLE IF NOT EXISTS public.merchant_sync_jobs (
     CONSTRAINT chk_merchant_sync_jobs_attempts
         CHECK (attempts >= 0 AND max_attempts >= 1 AND max_attempts <= 20)
 );
+
+ALTER TABLE public.merchant_sync_jobs
+    ADD COLUMN IF NOT EXISTS fencing_token BIGINT NOT NULL DEFAULT 0;
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_merchant_sync_jobs_active_lock
     ON public.merchant_sync_jobs (provider, job_type)
@@ -103,7 +122,7 @@ CREATE TRIGGER trg_merchant_sync_jobs_updated_at
     FOR EACH ROW
     EXECUTE FUNCTION public.set_merchant_3_updated_at();
 
--- 4. Atomic claim RPC with lease recovery and exponential backoff
+-- 4. Atomic claim RPC with lease recovery, monotonic fencing token, and exponential backoff
 CREATE OR REPLACE FUNCTION public.claim_merchant_sync_job(
     p_provider TEXT,
     p_job_type TEXT,
@@ -118,8 +137,8 @@ DECLARE
     v_now TIMESTAMPTZ := timezone('utc'::text, now());
     v_lease_secs INTEGER := GREATEST(30, LEAST(900, COALESCE(p_lease_seconds, 120)));
     v_candidate_id UUID;
+    v_next_token BIGINT;
 BEGIN
-    -- Serialize concurrent claim calls for the same (provider, job_type) atomically
     PERFORM pg_advisory_xact_lock(hashtext(p_provider || ':' || p_job_type));
 
     -- Recover interrupted jobs whose lease already expired
@@ -174,6 +193,8 @@ BEGIN
         RETURN;
     END IF;
 
+    v_next_token := nextval('public.merchant_sync_fencing_seq');
+
     RETURN QUERY
     UPDATE public.merchant_sync_jobs
     SET
@@ -182,7 +203,8 @@ BEGIN
         lease_owner = p_lease_owner,
         locked_at = v_now,
         started_at = v_now,
-        lease_expires_at = v_now + make_interval(secs => v_lease_secs)
+        lease_expires_at = v_now + make_interval(secs => v_lease_secs),
+        fencing_token = v_next_token
     WHERE id = v_candidate_id
       AND status = 'queued'
     RETURNING *;
@@ -192,14 +214,44 @@ EXCEPTION
 END;
 $$;
 
--- 5. public.merchant_product_status (official Google Merchant API status mirror)
+-- 5. Lease renewal RPC (returns false if worker lost lease ownership or fencing token)
+CREATE OR REPLACE FUNCTION public.renew_merchant_sync_lease(
+    p_job_id UUID,
+    p_lease_owner TEXT,
+    p_fencing_token BIGINT,
+    p_lease_seconds INTEGER DEFAULT 120
+) RETURNS BOOLEAN
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_now TIMESTAMPTZ := timezone('utc'::text, now());
+    v_lease_secs INTEGER := GREATEST(30, LEAST(900, COALESCE(p_lease_seconds, 120)));
+BEGIN
+    UPDATE public.merchant_sync_jobs
+    SET lease_expires_at = v_now + make_interval(secs => v_lease_secs)
+    WHERE id = p_job_id
+      AND status = 'running'
+      AND lease_owner = p_lease_owner
+      AND fencing_token = p_fencing_token
+      AND lease_expires_at IS NOT NULL
+      AND lease_expires_at > v_now;
+
+    RETURN FOUND;
+END;
+$$;
+
+-- 6. public.merchant_product_status (official Google Merchant API status mirror)
 CREATE TABLE IF NOT EXISTS public.merchant_product_status (
     produto_id INTEGER PRIMARY KEY REFERENCES public.produtos(id) ON DELETE CASCADE,
+    account_id TEXT NOT NULL DEFAULT '',
     google_offer_id TEXT NOT NULL,
     google_product_name TEXT,
     approval_status TEXT NOT NULL DEFAULT 'unknown',
     destination_statuses JSONB NOT NULL DEFAULT '[]'::jsonb,
     item_issues_count INTEGER NOT NULL DEFAULT 0,
+    fencing_token BIGINT NOT NULL DEFAULT 0,
     last_synced_hash TEXT,
     last_google_sync_at TIMESTAMPTZ,
     raw_status_summary JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -211,11 +263,18 @@ CREATE TABLE IF NOT EXISTS public.merchant_product_status (
         CHECK (item_issues_count >= 0)
 );
 
+ALTER TABLE public.merchant_product_status
+    ADD COLUMN IF NOT EXISTS account_id TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS fencing_token BIGINT NOT NULL DEFAULT 0;
+
 CREATE INDEX IF NOT EXISTS idx_merchant_product_status_approval
     ON public.merchant_product_status (approval_status);
 
 CREATE INDEX IF NOT EXISTS idx_merchant_product_status_offer_id
     ON public.merchant_product_status (google_offer_id);
+
+CREATE INDEX IF NOT EXISTS idx_merchant_product_status_account_id
+    ON public.merchant_product_status (account_id);
 
 DROP TRIGGER IF EXISTS trg_merchant_product_status_updated_at ON public.merchant_product_status;
 CREATE TRIGGER trg_merchant_product_status_updated_at
@@ -223,11 +282,14 @@ CREATE TRIGGER trg_merchant_product_status_updated_at
     FOR EACH ROW
     EXECUTE FUNCTION public.set_merchant_3_updated_at();
 
--- 6. public.merchant_issues (safe uniqueness even when produto_id IS NULL via scope_key)
+-- 7. public.merchant_issues (NULL-safe + account/destination/attribute-aware issue_key)
 CREATE TABLE IF NOT EXISTS public.merchant_issues (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     produto_id INTEGER NULL REFERENCES public.produtos(id) ON DELETE CASCADE,
     scope_key TEXT NOT NULL,
+    account_id TEXT NOT NULL DEFAULT '',
+    reporting_context TEXT NOT NULL DEFAULT 'GENERAL',
+    issue_key TEXT NOT NULL,
     source TEXT NOT NULL,
     code TEXT NOT NULL,
     severity TEXT NOT NULL,
@@ -236,6 +298,7 @@ CREATE TABLE IF NOT EXISTS public.merchant_issues (
     detail TEXT,
     resolution_hint TEXT,
     status TEXT NOT NULL DEFAULT 'open',
+    fencing_token BIGINT NOT NULL DEFAULT 0,
     first_seen_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
     last_seen_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
     resolved_at TIMESTAMPTZ,
@@ -248,9 +311,39 @@ CREATE TABLE IF NOT EXISTS public.merchant_issues (
         CHECK (severity IN ('error', 'warning', 'info')),
     CONSTRAINT chk_merchant_issues_status
         CHECK (status IN ('open', 'resolved', 'ignored')),
-    CONSTRAINT uq_merchant_issues_scope_source_code
-        UNIQUE (scope_key, source, code)
+    CONSTRAINT uq_merchant_issues_source_issue_key
+        UNIQUE (source, issue_key)
 );
+
+ALTER TABLE public.merchant_issues
+    ADD COLUMN IF NOT EXISTS account_id TEXT NOT NULL DEFAULT '',
+    ADD COLUMN IF NOT EXISTS reporting_context TEXT NOT NULL DEFAULT 'GENERAL',
+    ADD COLUMN IF NOT EXISTS issue_key TEXT,
+    ADD COLUMN IF NOT EXISTS fencing_token BIGINT NOT NULL DEFAULT 0;
+
+UPDATE public.merchant_issues
+SET issue_key = COALESCE(
+    issue_key,
+    account_id || '::' || scope_key || '::' || reporting_context || '::' || COALESCE(attribute, 'general') || '::' || code
+)
+WHERE issue_key IS NULL;
+
+ALTER TABLE public.merchant_issues
+    ALTER COLUMN issue_key SET NOT NULL,
+    DROP CONSTRAINT IF EXISTS uq_merchant_issues_scope_source_code;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conname = 'uq_merchant_issues_source_issue_key'
+          AND conrelid = 'public.merchant_issues'::regclass
+    ) THEN
+        ALTER TABLE public.merchant_issues
+            ADD CONSTRAINT uq_merchant_issues_source_issue_key
+            UNIQUE (source, issue_key);
+    END IF;
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_merchant_issues_status_severity
     ON public.merchant_issues (status, severity);
@@ -262,13 +355,313 @@ CREATE INDEX IF NOT EXISTS idx_merchant_issues_produto_id
 CREATE INDEX IF NOT EXISTS idx_merchant_issues_source_status
     ON public.merchant_issues (source, status);
 
+CREATE INDEX IF NOT EXISTS idx_merchant_issues_account_source_status
+    ON public.merchant_issues (account_id, source, status);
+
 DROP TRIGGER IF EXISTS trg_merchant_issues_updated_at ON public.merchant_issues;
 CREATE TRIGGER trg_merchant_issues_updated_at
     BEFORE UPDATE ON public.merchant_issues
     FOR EACH ROW
     EXECUTE FUNCTION public.set_merchant_3_updated_at();
 
--- 7. public.audit_logs (sanitized administrative audit trail)
+-- 8. Transactional persistence RPC with strict fencing token & lease validation across all 4 tables
+CREATE OR REPLACE FUNCTION public.commit_merchant_readonly_sync_result(
+    p_job_id UUID,
+    p_lease_owner TEXT,
+    p_fencing_token BIGINT,
+    p_account_id TEXT,
+    p_statuses JSONB DEFAULT '[]'::jsonb,
+    p_issues JSONB DEFAULT '[]'::jsonb,
+    p_allow_issue_reconciliation BOOLEAN DEFAULT false,
+    p_result_summary JSONB DEFAULT '{}'::jsonb
+) RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_now TIMESTAMPTZ := timezone('utc'::text, now());
+    v_job public.merchant_sync_jobs%ROWTYPE;
+    v_last_integration_token BIGINT := 0;
+    v_statuses_upserted INTEGER := 0;
+    v_issues_upserted INTEGER := 0;
+    v_issues_resolved INTEGER := 0;
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtext('google_merchant:readonly_pull'));
+
+    SELECT *
+    INTO v_job
+    FROM public.merchant_sync_jobs
+    WHERE id = p_job_id
+    FOR UPDATE;
+
+    IF v_job.id IS NULL THEN
+        RETURN jsonb_build_object(
+            'committed', false,
+            'reason', 'JOB_NOT_FOUND'
+        );
+    END IF;
+
+    SELECT COALESCE(last_fencing_token, 0)
+    INTO v_last_integration_token
+    FROM public.merchant_integrations
+    WHERE provider = v_job.provider
+    FOR UPDATE;
+
+    IF v_job.status <> 'running'
+       OR v_job.lease_owner IS DISTINCT FROM p_lease_owner
+       OR v_job.fencing_token <> p_fencing_token
+       OR v_job.lease_expires_at IS NULL
+       OR v_job.lease_expires_at <= v_now
+       OR p_fencing_token < COALESCE(v_last_integration_token, 0) THEN
+        RETURN jsonb_build_object(
+            'committed', false,
+            'reason', 'FENCING_TOKEN_OR_LEASE_LOST',
+            'current_job_status', v_job.status,
+            'current_job_token', v_job.fencing_token,
+            'integration_token', COALESCE(v_last_integration_token, 0)
+        );
+    END IF;
+
+    -- 8.1. Upsert official product statuses protected by fencing_token
+    INSERT INTO public.merchant_product_status (
+        produto_id,
+        account_id,
+        google_offer_id,
+        google_product_name,
+        approval_status,
+        destination_statuses,
+        item_issues_count,
+        fencing_token,
+        last_google_sync_at,
+        raw_status_summary
+    )
+    SELECT
+        (elem->>'produto_id')::integer,
+        COALESCE(NULLIF(elem->>'account_id', ''), p_account_id),
+        elem->>'google_offer_id',
+        NULLIF(elem->>'google_product_name', ''),
+        COALESCE(NULLIF(elem->>'approval_status', ''), 'unknown'),
+        COALESCE(elem->'destination_statuses', '[]'::jsonb),
+        GREATEST(0, COALESCE((elem->>'item_issues_count')::integer, 0)),
+        p_fencing_token,
+        v_now,
+        COALESCE(elem->'raw_status_summary', '{}'::jsonb)
+    FROM jsonb_array_elements(COALESCE(p_statuses, '[]'::jsonb)) AS elem
+    ON CONFLICT (produto_id) DO UPDATE
+    SET
+        account_id = EXCLUDED.account_id,
+        google_offer_id = EXCLUDED.google_offer_id,
+        google_product_name = EXCLUDED.google_product_name,
+        approval_status = EXCLUDED.approval_status,
+        destination_statuses = EXCLUDED.destination_statuses,
+        item_issues_count = EXCLUDED.item_issues_count,
+        fencing_token = EXCLUDED.fencing_token,
+        last_google_sync_at = EXCLUDED.last_google_sync_at,
+        raw_status_summary = EXCLUDED.raw_status_summary
+    WHERE public.merchant_product_status.fencing_token <= EXCLUDED.fencing_token;
+
+    GET DIAGNOSTICS v_statuses_upserted = ROW_COUNT;
+
+    -- 8.2. Upsert issues keyed by (source, issue_key) protected by fencing_token
+    INSERT INTO public.merchant_issues (
+        produto_id,
+        scope_key,
+        account_id,
+        reporting_context,
+        issue_key,
+        source,
+        code,
+        severity,
+        attribute,
+        title,
+        detail,
+        resolution_hint,
+        status,
+        fencing_token,
+        last_seen_at,
+        resolved_at
+    )
+    SELECT
+        CASE WHEN NULLIF(elem->>'produto_id', '') IS NULL THEN NULL ELSE (elem->>'produto_id')::integer END,
+        COALESCE(NULLIF(elem->>'scope_key', ''), 'global'),
+        COALESCE(NULLIF(elem->>'account_id', ''), p_account_id),
+        COALESCE(NULLIF(elem->>'reporting_context', ''), 'GENERAL'),
+        elem->>'issue_key',
+        COALESCE(NULLIF(elem->>'source', ''), 'google_merchant_api'),
+        elem->>'code',
+        COALESCE(NULLIF(elem->>'severity', ''), 'info'),
+        NULLIF(elem->>'attribute', ''),
+        elem->>'title',
+        NULLIF(elem->>'detail', ''),
+        NULLIF(elem->>'resolution_hint', ''),
+        'open',
+        p_fencing_token,
+        v_now,
+        NULL
+    FROM jsonb_array_elements(COALESCE(p_issues, '[]'::jsonb)) AS elem
+    ON CONFLICT (source, issue_key) DO UPDATE
+    SET
+        produto_id = EXCLUDED.produto_id,
+        scope_key = EXCLUDED.scope_key,
+        account_id = EXCLUDED.account_id,
+        reporting_context = EXCLUDED.reporting_context,
+        code = EXCLUDED.code,
+        severity = EXCLUDED.severity,
+        attribute = EXCLUDED.attribute,
+        title = EXCLUDED.title,
+        detail = EXCLUDED.detail,
+        resolution_hint = EXCLUDED.resolution_hint,
+        status = 'open',
+        fencing_token = EXCLUDED.fencing_token,
+        last_seen_at = v_now,
+        resolved_at = NULL
+    WHERE public.merchant_issues.fencing_token <= EXCLUDED.fencing_token;
+
+    GET DIAGNOSTICS v_issues_upserted = ROW_COUNT;
+
+    -- 8.3. Safe reconciliation ONLY when caller proves complete, reliable dataset for the same account
+    IF COALESCE(p_allow_issue_reconciliation, false) THEN
+        WITH incoming_keys AS (
+            SELECT DISTINCT COALESCE(elem->>'issue_key', '') AS issue_key
+            FROM jsonb_array_elements(COALESCE(p_issues, '[]'::jsonb)) AS elem
+            WHERE COALESCE(elem->>'issue_key', '') <> ''
+        )
+        UPDATE public.merchant_issues AS mi
+        SET
+            status = 'resolved',
+            resolved_at = v_now,
+            fencing_token = p_fencing_token
+        WHERE mi.source = 'google_merchant_api'
+          AND mi.account_id = p_account_id
+          AND mi.status = 'open'
+          AND mi.fencing_token < p_fencing_token
+          AND NOT EXISTS (
+              SELECT 1 FROM incoming_keys AS ik WHERE ik.issue_key = mi.issue_key
+          );
+
+        GET DIAGNOSTICS v_issues_resolved = ROW_COUNT;
+    END IF;
+
+    -- 8.4. Update integration watermark protected by fencing_token
+    UPDATE public.merchant_integrations
+    SET
+        last_sync_at = v_now,
+        last_error = NULL,
+        last_fencing_token = p_fencing_token,
+        last_synced_account_id = p_account_id
+    WHERE provider = v_job.provider
+      AND last_fencing_token <= p_fencing_token;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Fencing watermark conflict ao atualizar merchant_integrations.';
+    END IF;
+
+    -- 8.5. Finalize claimed job with strict lease_owner + fencing_token + status guard
+    UPDATE public.merchant_sync_jobs
+    SET
+        status = 'succeeded',
+        lease_owner = NULL,
+        lease_expires_at = NULL,
+        locked_at = NULL,
+        finished_at = v_now,
+        result_summary = COALESCE(p_result_summary, '{}'::jsonb),
+        error_message = NULL
+    WHERE id = p_job_id
+      AND status = 'running'
+      AND lease_owner = p_lease_owner
+      AND fencing_token = p_fencing_token;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Falha ao finalizar merchant_sync_jobs após perda de propriedade.';
+    END IF;
+
+    RETURN jsonb_build_object(
+        'committed', true,
+        'statuses_upserted', v_statuses_upserted,
+        'issues_upserted', v_issues_upserted,
+        'issues_resolved', v_issues_resolved,
+        'fencing_token', p_fencing_token
+    );
+END;
+$$;
+
+-- 9. Guarded failure / retry transition RPC (prevents stale worker from clobbering newer attempt)
+CREATE OR REPLACE FUNCTION public.fail_merchant_sync_job(
+    p_job_id UUID,
+    p_lease_owner TEXT,
+    p_fencing_token BIGINT,
+    p_error_message TEXT
+) RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_now TIMESTAMPTZ := timezone('utc'::text, now());
+    v_job public.merchant_sync_jobs%ROWTYPE;
+    v_next_status TEXT;
+    v_next_run_at TIMESTAMPTZ;
+    v_finished_at TIMESTAMPTZ;
+    v_clean_error TEXT := LEFT(COALESCE(NULLIF(p_error_message, ''), 'Erro desconhecido'), 500);
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtext('google_merchant:readonly_pull'));
+
+    SELECT *
+    INTO v_job
+    FROM public.merchant_sync_jobs
+    WHERE id = p_job_id
+    FOR UPDATE;
+
+    IF v_job.id IS NULL
+       OR v_job.status <> 'running'
+       OR v_job.lease_owner IS DISTINCT FROM p_lease_owner
+       OR v_job.fencing_token <> p_fencing_token THEN
+        RETURN jsonb_build_object(
+            'updated', false,
+            'reason', 'FENCING_TOKEN_OR_LEASE_LOST'
+        );
+    END IF;
+
+    IF v_job.attempts >= v_job.max_attempts THEN
+        v_next_status := 'dead_letter';
+        v_next_run_at := v_job.next_run_at;
+        v_finished_at := v_now;
+    ELSE
+        v_next_status := 'queued';
+        v_next_run_at := v_now + make_interval(secs => LEAST(3600, (POWER(2, GREATEST(v_job.attempts, 1))::integer * 15)));
+        v_finished_at := NULL;
+    END IF;
+
+    UPDATE public.merchant_sync_jobs
+    SET
+        status = v_next_status,
+        next_run_at = v_next_run_at,
+        lease_owner = NULL,
+        lease_expires_at = NULL,
+        locked_at = NULL,
+        finished_at = v_finished_at,
+        error_message = v_clean_error
+    WHERE id = p_job_id
+      AND status = 'running'
+      AND lease_owner = p_lease_owner
+      AND fencing_token = p_fencing_token;
+
+    UPDATE public.merchant_integrations
+    SET last_error = v_clean_error
+    WHERE provider = v_job.provider
+      AND last_fencing_token <= p_fencing_token;
+
+    RETURN jsonb_build_object(
+        'updated', true,
+        'next_status', v_next_status,
+        'next_run_at', v_next_run_at,
+        'fencing_token', p_fencing_token
+    );
+END;
+$$;
+
+-- 10. public.audit_logs (sanitized administrative audit trail)
 CREATE TABLE IF NOT EXISTS public.audit_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     actor TEXT NOT NULL,
@@ -290,7 +683,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_entity
 CREATE INDEX IF NOT EXISTS idx_audit_logs_action
     ON public.audit_logs (action);
 
--- 8. Data retention cleanup RPC (keeps operational tables bounded)
+-- 11. Data retention cleanup RPC (keeps operational tables bounded)
 CREATE OR REPLACE FUNCTION public.cleanup_merchant_3_retention(
     p_jobs_days INTEGER DEFAULT 90,
     p_audit_days INTEGER DEFAULT 180
@@ -322,7 +715,7 @@ BEGIN
 END;
 $$;
 
--- 9. Strict RLS & Privileges (service_role ONLY — anon/authenticated have zero access)
+-- 12. Strict RLS & Privileges (service_role ONLY — anon/authenticated have zero access)
 ALTER TABLE public.merchant_integrations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.merchant_sync_jobs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.merchant_product_status ENABLE ROW LEVEL SECURITY;
@@ -334,12 +727,14 @@ REVOKE ALL ON public.merchant_sync_jobs FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.merchant_product_status FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.merchant_issues FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON public.audit_logs FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON SEQUENCE public.merchant_sync_fencing_seq FROM PUBLIC, anon, authenticated;
 
 GRANT ALL ON public.merchant_integrations TO service_role;
 GRANT ALL ON public.merchant_sync_jobs TO service_role;
 GRANT ALL ON public.merchant_product_status TO service_role;
 GRANT ALL ON public.merchant_issues TO service_role;
 GRANT ALL ON public.audit_logs TO service_role;
+GRANT USAGE, SELECT ON SEQUENCE public.merchant_sync_fencing_seq TO service_role;
 
 DROP POLICY IF EXISTS "merchant_integrations_service_role_only" ON public.merchant_integrations;
 CREATE POLICY "merchant_integrations_service_role_only"
@@ -384,12 +779,21 @@ CREATE POLICY "audit_logs_service_role_only"
 REVOKE ALL ON FUNCTION public.claim_merchant_sync_job(TEXT, TEXT, TEXT, INTEGER) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_merchant_sync_job(TEXT, TEXT, TEXT, INTEGER) TO service_role;
 
+REVOKE ALL ON FUNCTION public.renew_merchant_sync_lease(UUID, TEXT, BIGINT, INTEGER) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.renew_merchant_sync_lease(UUID, TEXT, BIGINT, INTEGER) TO service_role;
+
+REVOKE ALL ON FUNCTION public.commit_merchant_readonly_sync_result(UUID, TEXT, BIGINT, TEXT, JSONB, JSONB, BOOLEAN, JSONB) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.commit_merchant_readonly_sync_result(UUID, TEXT, BIGINT, TEXT, JSONB, JSONB, BOOLEAN, JSONB) TO service_role;
+
+REVOKE ALL ON FUNCTION public.fail_merchant_sync_job(UUID, TEXT, BIGINT, TEXT) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.fail_merchant_sync_job(UUID, TEXT, BIGINT, TEXT) TO service_role;
+
 REVOKE ALL ON FUNCTION public.cleanup_merchant_3_retention(INTEGER, INTEGER) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.cleanup_merchant_3_retention(INTEGER, INTEGER) TO service_role;
 
--- 10. Comments
-COMMENT ON TABLE public.merchant_integrations IS '[Merchant 3.0 Alpha] External API configuration and sync_mode governance (never stores secrets)';
-COMMENT ON TABLE public.merchant_sync_jobs IS '[Merchant 3.0 Alpha] Idempotent sync queue with atomic active lock, lease recovery and exponential backoff';
-COMMENT ON TABLE public.merchant_product_status IS '[Merchant 3.0 Alpha] Official product status mirror retrieved read-only from Google Merchant API v1';
-COMMENT ON TABLE public.merchant_issues IS '[Merchant 3.0 Alpha] Unified diagnostic issues with NULL-safe scope_key uniqueness';
-COMMENT ON TABLE public.audit_logs IS '[Merchant 3.0 Alpha] Sanitized administrative audit trail';
+-- 13. Comments
+COMMENT ON TABLE public.merchant_integrations IS '[Merchant 3.0 Alpha.2] External API configuration, fencing watermark and sync_mode governance (never stores secrets)';
+COMMENT ON TABLE public.merchant_sync_jobs IS '[Merchant 3.0 Alpha.2] Idempotent sync queue with atomic active lock, monotonic fencing token, lease recovery and exponential backoff';
+COMMENT ON TABLE public.merchant_product_status IS '[Merchant 3.0 Alpha.2] Official product status mirror retrieved read-only from Google Merchant API v1';
+COMMENT ON TABLE public.merchant_issues IS '[Merchant 3.0 Alpha.2] Unified diagnostic issues with NULL-safe scope_key and account/destination/attribute-aware uniqueness';
+COMMENT ON TABLE public.audit_logs IS '[Merchant 3.0 Alpha.2] Sanitized administrative audit trail';

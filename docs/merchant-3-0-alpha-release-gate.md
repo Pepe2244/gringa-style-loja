@@ -19,16 +19,18 @@ Este documento reúne o roteiro completo para validação em ambiente isolado, b
 3. **Backup JSON rápido do catálogo atual (`produtos` + `shipping_policies` se existir):**
    - Exporte a tabela `produtos` em CSV/JSON pelo Supabase Table Editor antes de rodar as migrações.
 
-### 1.2. Restauração de emergência
+### 1.2. Prioridade de Desativação e Restauração de Emergência
 
-- **Rollback granular das novas estruturas (sem afetar `produtos`, `pedidos`, `categorias` ou `analytics_*`):**
-  1. Exporte eventuais linhas de `audit_logs`, `merchant_sync_jobs`, `merchant_product_status` e `merchant_issues` que deseje guardar.
-  2. Execute primeiro [20261205000000_merchant_3_0_alpha_core_rollback.sql](file:///c:/Users/pedro/Desktop/gringa-style-loja-main/supabase/rollbacks/20261205000000_merchant_3_0_alpha_core_rollback.sql).
-  3. Se necessário reverter também o Merchant 2.1, execute [20261201000000_merchant_2_1_logistics_and_policies_rollback.sql](file:///c:/Users/pedro/Desktop/gringa-style-loja-main/supabase/rollbacks/20261201000000_merchant_2_1_logistics_and_policies_rollback.sql).
-- **Restauração completa do dump:**
-  ```powershell
-  pg_restore --clean --if-exists --no-owner --no-privileges --dbname="$env:PG_URI" backup_pre_merchant_2_1_e_3_0_YYYYMMDD_HHMM.dump
-  ```
+1. **Passo 1 obrigatório (não destrutivo, sem perda de dados):**
+   - Definir `MERCHANT_3_ALPHA_ENABLED=false` (ou reverter deployment via `wrangler rollback`) e executar `UPDATE public.merchant_integrations SET enabled = false;` no banco. Isso preserva 100% dos logs e diagnósticos já coletados e mantém o feed XML intocado.
+2. **Passo 2 (somente após backup/exportação):** Rollback granular das novas estruturas (sem afetar `produtos`, `pedidos`, `categorias` ou `analytics_*`):
+   - Exporte eventuais linhas de `audit_logs`, `merchant_sync_jobs`, `merchant_product_status`, `merchant_issues` e `merchant_integrations` que deseje guardar.
+   - Execute primeiro [20261205000000_merchant_3_0_alpha_core_rollback.sql](file:///c:/Users/pedro/Desktop/gringa-style-loja-main/supabase/rollbacks/20261205000000_merchant_3_0_alpha_core_rollback.sql).
+   - Se necessário reverter também o Merchant 2.1, execute [20261201000000_merchant_2_1_logistics_and_policies_rollback.sql](file:///c:/Users/pedro/Desktop/gringa-style-loja-main/supabase/rollbacks/20261201000000_merchant_2_1_logistics_and_policies_rollback.sql).
+3. **Passo 3 (Restauração integral do dump):**
+   ```powershell
+   pg_restore --clean --if-exists --no-owner --no-privileges --dbname="$env:PG_URI" backup_pre_merchant_2_1_e_3_0_YYYYMMDD_HHMM.dump
+   ```
 
 ---
 
@@ -39,17 +41,22 @@ Este documento reúne o roteiro completo para validação em ambiente isolado, b
   - `REVOKE ALL ON ... FROM PUBLIC, anon, authenticated`.
   - `GRANT ALL ON ... TO service_role` + política explícita `FOR ALL TO service_role USING (true) WITH CHECK (true)`.
   - Resultado: qualquer consulta com chave pública `anon` ou usuário `authenticated` é bloqueada pelo PostgreSQL (`42501 permission denied`).
-- **Funções RPC (`claim_merchant_sync_job` e `cleanup_merchant_3_retention`):**
+- **Funções RPC (`claim_merchant_sync_job`, `renew_merchant_sync_lease`, `commit_merchant_readonly_sync_result`, `fail_merchant_sync_job` e `cleanup_merchant_3_retention`):**
   - Declaradas com `SECURITY DEFINER SET search_path = public`.
   - `REVOKE ALL ON FUNCTION ... FROM PUBLIC, anon, authenticated`.
-  - `GRANT EXECUTE ON FUNCTION ... TO service_role`.
-  - `claim_merchant_sync_job` utiliza `pg_advisory_xact_lock(hashtext(p_provider || ':' || p_job_type))` + `FOR UPDATE SKIP LOCKED` + índice parcial único `idx_merchant_sync_jobs_active_lock` + tratamento `EXCEPTION WHEN unique_violation THEN RETURN`.
+  - `GRANT EXECUTE ON FUNCTION ... TO service_role` e `REVOKE ALL ON SEQUENCE public.merchant_sync_fencing_seq FROM PUBLIC, anon, authenticated`.
+  - Proteção por **fencing token monotônico** (`nextval('public.merchant_sync_fencing_seq')`): nenhum worker com lease expirada ou token obsoleto consegue renovar lease, gravar em `merchant_product_status` / `merchant_issues` / `merchant_integrations` ou finalizar/falhar o job.
 
 ---
 
-## 3. Validação em PostgreSQL Isolado (Concorrência, Lease, Idempotência e Rollback)
+## 3. Validação Executada em PostgreSQL Real Isolado (`PGlite` PostgreSQL 19.0 WASM)
 
-> **Transparência de ambiente:** Durante a auditoria local, `docker` estava instalado no host, porém o Docker Desktop daemon não estava em execução (`npipe:////./pipe/dockerDesktopLinuxEngine` indisponível) e não havia `psql` / `supabase` CLI locais para subir um container PostgreSQL na hora. Execute o script abaixo em um container PostgreSQL 15/16 temporário ou branch/projeto Supabase de staging antes de rodar em produção:
+Além do script SQL de conferência para execução em staging Supabase, todas as migrações e rollbacks foram executados em uma instância **PostgreSQL real isolada** validando:
+- Aplicação limpa e idempotente de `20261201000000` (2.1) e `20261205000000` (3.0 Alpha.2);
+- Negação real de acesso (`permission denied`) para roles `anon` e `authenticated` nas 5 tabelas Alpha, em `shipping_policies`, nas RPCs e nas colunas privadas de `produtos` (mantendo leitura pública nas 47 colunas liberadas);
+- Lock concorrente entre dois workers, expiração de lease, recuperação automática com backoff exponencial, incremento monotônico do `fencing_token` (`1 -> 2`), rejeição de `renew_merchant_sync_lease`, `fail_merchant_sync_job` e `commit_merchant_readonly_sync_result` do worker obsoleto (`FENCING_TOKEN_OR_LEASE_LOST`, zero linhas alteradas);
+- Unicidade multi-contexto em `merchant_issues` (`SHOPPING_ADS`, `FREE_LISTINGS` e `scope_key = 'global'`) e reconciliação isolada por `account_id`;
+- Rollback completo de 3.0 e 2.1 + reaplicação limpa preservando os dados de `produtos`.
 
 ```sql
 -- Executar após aplicar 20261201000000 + 20261205000000 em banco isolado

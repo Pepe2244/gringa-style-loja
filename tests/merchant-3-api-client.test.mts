@@ -78,7 +78,20 @@ test('fetchMerchantAccountProducts paginates GET calls and searchMerchantReports
 
     assert.equal(res.pagesFetched, 2);
     assert.equal(res.products.length, 2);
+    assert.equal(res.complete, true);
+    assert.equal(res.truncatedByMaxPages, false);
     assert.equal(calls[0].method, 'GET');
+
+    const truncated = await fetchMerchantAccountProducts({
+        accountId: '12345',
+        accessToken: 'ya29.test_readonly',
+        syncMode: 'xml_primary_api_readonly',
+        maxPages: 1,
+        fetchImpl: mockFetch,
+    });
+    assert.equal(truncated.pagesFetched, 1);
+    assert.equal(truncated.complete, false);
+    assert.equal(truncated.truncatedByMaxPages, true);
 
     const reports = await searchMerchantReports({
         accountId: '12345',
@@ -89,7 +102,7 @@ test('fetchMerchantAccountProducts paginates GET calls and searchMerchantReports
     });
 
     assert.equal(reports.length, 1);
-    assert.equal(calls[2].method, 'POST');
+    assert.equal(calls[calls.length - 1].method, 'POST');
 });
 
 test('mapGoogleProductToStatusAndIssues maps matched and unmatched products with NULL-safe scope_key', () => {
@@ -202,4 +215,42 @@ test('all 22 catalog product IDs resolve across direct offerId and Merchant API 
     assert.equal(mappedOfficialFormat.issues[0].severity, 'error');
     assert.equal(mappedOfficialFormat.issues[1].code, 'missing_gtin');
     assert.equal(mappedOfficialFormat.issues[1].severity, 'warning');
+});
+
+test('mapGoogleProductToStatusAndIssues generates distinct issue_key across reporting contexts, attributes and accounts', () => {
+    const localProducts = [{ id: 28, nome: 'Máscara Custom' }];
+    const product = {
+        offerId: '28',
+        productStatus: {
+            destinationStatuses: [{ reportingContext: 'FREE_LISTINGS', approvedCountries: ['BR'] }],
+            itemLevelIssues: [
+                {
+                    code: 'policy_violation',
+                    reportingContext: 'SHOPPING_ADS',
+                    attribute: 'shipping',
+                    description: 'Issue ADS',
+                },
+                {
+                    code: 'policy_violation',
+                    reportingContext: 'FREE_LISTINGS',
+                    attribute: 'shipping',
+                    description: 'Issue FREE',
+                },
+                {
+                    code: 'policy_violation',
+                    reportingContext: 'SHOPPING_ADS',
+                    attribute: 'gtin',
+                    description: 'Issue GTIN',
+                },
+            ],
+        },
+    };
+
+    const acc1 = mapGoogleProductToStatusAndIssues(product, localProducts, '111111');
+    const acc2 = mapGoogleProductToStatusAndIssues(product, localProducts, '222222');
+
+    assert.equal(acc1.issues.length, 3);
+    assert.equal(new Set(acc1.issues.map((i) => i.issue_key)).size, 3);
+    assert.notEqual(acc1.issues[0].issue_key, acc2.issues[0].issue_key);
+    assert.equal(acc1.statusRow?.account_id, '111111');
 });

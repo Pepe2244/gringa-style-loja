@@ -53,6 +53,89 @@ export function buildIssueScopeKey(produtoId: number | null | undefined): string
     return 'global';
 }
 
+export function buildMerchantIssueKey(params: {
+    accountId: string;
+    scopeKey: string;
+    reportingContext?: string | null;
+    attribute?: string | null;
+    code: string;
+}): string {
+    const clean = (value: string | null | undefined, fallback: string, maxLen = 64) =>
+        (value || fallback)
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9:_-]+/g, '_')
+            .slice(0, maxLen) || fallback;
+
+    return [
+        clean(params.accountId, 'default', 24),
+        clean(params.scopeKey, 'global', 32),
+        clean(params.reportingContext, 'GENERAL', 32),
+        clean(params.attribute, 'general', 40),
+        clean(params.code, 'issue', 80),
+    ].join('::');
+}
+
+export interface IssueReconciliationDecision {
+    allowReconciliation: boolean;
+    reason: string;
+}
+
+export function evaluateIssueReconciliationEligibility(params: {
+    paginationComplete: boolean;
+    truncatedByMaxPages: boolean;
+    googleProductsCount: number;
+    matchedLocalProductsCount: number;
+    localActiveProductsCount: number;
+    currentAccountId: string;
+    previousAccountId?: string | null;
+}): IssueReconciliationDecision {
+    if (!params.paginationComplete || params.truncatedByMaxPages) {
+        return {
+            allowReconciliation: false,
+            reason: 'Consulta paginada incompleta ou limitada por maxPages; resolução automática suspensa para evitar falsos resolvidos.',
+        };
+    }
+
+    const previousAccount = (params.previousAccountId || '').trim();
+    const currentAccount = params.currentAccountId.trim();
+    if (previousAccount && currentAccount && previousAccount !== currentAccount) {
+        return {
+            allowReconciliation: false,
+            reason: `Mudança de conta detectada (${previousAccount} -> ${currentAccount}); histórico anterior preservado sem auto-resolução.`,
+        };
+    }
+
+    if (params.googleProductsCount === 0 && params.localActiveProductsCount > 0) {
+        return {
+            allowReconciliation: false,
+            reason: 'API retornou lista vazia enquanto o catálogo local possui produtos ativos; tratado como ausência de dados, não ausência de problemas.',
+        };
+    }
+
+    if (params.localActiveProductsCount > 0 && params.matchedLocalProductsCount === 0) {
+        return {
+            allowReconciliation: false,
+            reason: 'Nenhum produto retornado pelo Google foi associado ao catálogo local; reconciliação bloqueada por inconsistência de associação.',
+        };
+    }
+
+    if (
+        params.localActiveProductsCount > 0 &&
+        params.matchedLocalProductsCount < Math.ceil(params.localActiveProductsCount * 0.5)
+    ) {
+        return {
+            allowReconciliation: false,
+            reason: `Associação parcial (${params.matchedLocalProductsCount}/${params.localActiveProductsCount} produtos locais); mínimo de 50% exigido para reconciliar issues antigos.`,
+        };
+    }
+
+    return {
+        allowReconciliation: true,
+        reason: 'Consulta completa, conta consistente e cobertura mínima validada.',
+    };
+}
+
 export type JobFailureTransition =
     | {
           nextStatus: 'queued';

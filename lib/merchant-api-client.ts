@@ -1,5 +1,5 @@
 import { redactSensitiveText } from './google-auth.ts';
-import { buildIssueScopeKey } from './merchant-sync-core.ts';
+import { buildIssueScopeKey, buildMerchantIssueKey } from './merchant-sync-core.ts';
 
 export type MerchantSyncMode =
     | 'xml_primary_api_readonly'
@@ -189,6 +189,7 @@ export type NormalizedApprovalStatus = 'approved' | 'disapproved' | 'pending' | 
 
 export interface NormalizedMerchantProductStatusRow {
     produto_id: number;
+    account_id: string;
     google_offer_id: string;
     google_product_name: string | null;
     approval_status: NormalizedApprovalStatus;
@@ -200,6 +201,9 @@ export interface NormalizedMerchantProductStatusRow {
 export interface NormalizedMerchantIssueRow {
     produto_id: number | null;
     scope_key: string;
+    account_id: string;
+    reporting_context: string;
+    issue_key: string;
     source: 'google_merchant_api';
     code: string;
     severity: 'error' | 'warning' | 'info';
@@ -266,7 +270,12 @@ export async function fetchMerchantAccountProducts(params: {
     pageSize?: number;
     maxPages?: number;
     fetchImpl?: typeof fetch;
-}): Promise<{ products: GoogleMerchantProductRecord[]; pagesFetched: number }> {
+}): Promise<{
+    products: GoogleMerchantProductRecord[];
+    pagesFetched: number;
+    complete: boolean;
+    truncatedByMaxPages: boolean;
+}> {
     const account = sanitizeAccountId(params.accountId);
     const syncMode = params.syncMode ?? 'xml_primary_api_readonly';
     const pageSize = Math.min(250, Math.max(10, params.pageSize ?? 100));
@@ -275,6 +284,8 @@ export async function fetchMerchantAccountProducts(params: {
     const products: GoogleMerchantProductRecord[] = [];
     let pageToken: string | undefined;
     let pagesFetched = 0;
+    let complete = false;
+    let truncatedByMaxPages = false;
 
     for (let page = 0; page < maxPages; page++) {
         const query = new URLSearchParams({ pageSize: String(pageSize) });
@@ -296,11 +307,17 @@ export async function fetchMerchantAccountProducts(params: {
             products.push(...data.products);
         }
 
-        if (!data.nextPageToken) break;
+        if (!data.nextPageToken) {
+            complete = true;
+            break;
+        }
         pageToken = data.nextPageToken;
+        if (page === maxPages - 1) {
+            truncatedByMaxPages = true;
+        }
     }
 
-    return { products, pagesFetched };
+    return { products, pagesFetched, complete, truncatedByMaxPages };
 }
 
 export async function listMerchantDataSources(params: {
@@ -458,13 +475,15 @@ function classifyIssueSeverity(issue: GoogleMerchantItemIssue): 'error' | 'warni
 
 export function mapGoogleProductToStatusAndIssues(
     googleProduct: GoogleMerchantProductRecord,
-    localProducts: readonly LocalCatalogProductRef[]
+    localProducts: readonly LocalCatalogProductRef[],
+    accountId = ''
 ): {
     statusRow: NormalizedMerchantProductStatusRow | null;
     issues: NormalizedMerchantIssueRow[];
     matchedLocalId: number | null;
 } {
     const offerId = (googleProduct.offerId || '').trim();
+    const cleanAccountId = accountId.trim().replace(/^accounts\//, '');
     const matchedLocalId = resolveOfferIdToLocalProductId(offerId, localProducts);
     const destinations = Array.isArray(googleProduct.productStatus?.destinationStatuses)
         ? googleProduct.productStatus!.destinationStatuses!
@@ -478,7 +497,13 @@ export function mapGoogleProductToStatusAndIssues(
 
     const normalizedIssues: NormalizedMerchantIssueRow[] = rawIssues.map((issue, index) => {
         const attribute = issue.attribute || issue.type?.canonicalAttribute || null;
-        const reportingContext = issue.reportingContext || issue.type?.reportingContext || 'SHOPPING_ADS';
+        const perContext =
+            typeof issue.severity === 'object' ? issue.severity?.severityPerReportingContext : undefined;
+        const reportingContext =
+            issue.reportingContext ||
+            issue.type?.reportingContext ||
+            perContext?.[0]?.reportingContext ||
+            'SHOPPING_ADS';
         const rawCode =
             issue.code ||
             issue.type?.code ||
@@ -489,10 +514,20 @@ export function mapGoogleProductToStatusAndIssues(
                 .slice(0, 70);
 
         const code = matchedLocalId ? rawCode : `${rawCode}__${(offerId || 'unmatched').slice(0, 32)}`;
+        const issueKey = buildMerchantIssueKey({
+            accountId: cleanAccountId || 'default',
+            scopeKey,
+            reportingContext,
+            attribute,
+            code,
+        });
 
         return {
             produto_id: matchedLocalId,
             scope_key: scopeKey,
+            account_id: cleanAccountId,
+            reporting_context: reportingContext,
+            issue_key: issueKey,
             source: 'google_merchant_api',
             code,
             severity: classifyIssueSeverity(issue),
@@ -515,6 +550,7 @@ export function mapGoogleProductToStatusAndIssues(
         matchedLocalId,
         statusRow: {
             produto_id: matchedLocalId,
+            account_id: cleanAccountId,
             google_offer_id: offerId || String(matchedLocalId),
             google_product_name: googleProduct.name || null,
             approval_status: approvalStatus,

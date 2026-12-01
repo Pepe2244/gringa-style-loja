@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     buildIssueScopeKey,
+    buildMerchantIssueKey,
     buildSyncIdempotencyKey,
     computeExponentialBackoffMs,
+    evaluateIssueReconciliationEligibility,
     isJobLeaseExpired,
     isMerchant3AlphaFeatureEnabled,
     resolveJobFailureTransition,
@@ -96,4 +98,100 @@ test('isMerchant3AlphaFeatureEnabled stays disabled by default in production unt
         isMerchant3AlphaFeatureEnabled({ NODE_ENV: 'development', MERCHANT_3_ALPHA_ENABLED: 'false' }),
         false
     );
+});
+
+test('evaluateIssueReconciliationEligibility blocks auto-resolution on incomplete pagination, empty response, unmatched items or account switch', () => {
+    assert.equal(
+        evaluateIssueReconciliationEligibility({
+            paginationComplete: false,
+            truncatedByMaxPages: true,
+            googleProductsCount: 22,
+            matchedLocalProductsCount: 22,
+            localActiveProductsCount: 22,
+            currentAccountId: '123456',
+            previousAccountId: '123456',
+        }).allowReconciliation,
+        false
+    );
+
+    assert.equal(
+        evaluateIssueReconciliationEligibility({
+            paginationComplete: true,
+            truncatedByMaxPages: false,
+            googleProductsCount: 0,
+            matchedLocalProductsCount: 0,
+            localActiveProductsCount: 22,
+            currentAccountId: '123456',
+            previousAccountId: '123456',
+        }).allowReconciliation,
+        false
+    );
+
+    assert.equal(
+        evaluateIssueReconciliationEligibility({
+            paginationComplete: true,
+            truncatedByMaxPages: false,
+            googleProductsCount: 22,
+            matchedLocalProductsCount: 0,
+            localActiveProductsCount: 22,
+            currentAccountId: '123456',
+            previousAccountId: '123456',
+        }).allowReconciliation,
+        false
+    );
+
+    assert.equal(
+        evaluateIssueReconciliationEligibility({
+            paginationComplete: true,
+            truncatedByMaxPages: false,
+            googleProductsCount: 10,
+            matchedLocalProductsCount: 8,
+            localActiveProductsCount: 22,
+            currentAccountId: '123456',
+            previousAccountId: '123456',
+        }).allowReconciliation,
+        false
+    );
+
+    assert.equal(
+        evaluateIssueReconciliationEligibility({
+            paginationComplete: true,
+            truncatedByMaxPages: false,
+            googleProductsCount: 22,
+            matchedLocalProductsCount: 22,
+            localActiveProductsCount: 22,
+            currentAccountId: '999999',
+            previousAccountId: '123456',
+        }).allowReconciliation,
+        false
+    );
+
+    assert.equal(
+        evaluateIssueReconciliationEligibility({
+            paginationComplete: true,
+            truncatedByMaxPages: false,
+            googleProductsCount: 22,
+            matchedLocalProductsCount: 22,
+            localActiveProductsCount: 22,
+            currentAccountId: '123456',
+            previousAccountId: '123456',
+        }).allowReconciliation,
+        true
+    );
+
+    const k1 = buildMerchantIssueKey({
+        accountId: '123456',
+        scopeKey: '35',
+        reportingContext: 'SHOPPING_ADS',
+        attribute: 'shipping',
+        code: 'missing_shipping',
+    });
+    const k2 = buildMerchantIssueKey({
+        accountId: '123456',
+        scopeKey: '35',
+        reportingContext: 'FREE_LISTINGS',
+        attribute: 'shipping',
+        code: 'missing_shipping',
+    });
+    assert.notEqual(k1, k2);
 });

@@ -153,7 +153,10 @@ export default function Merchant3AlphaPanel() {
                 setFeedback({ type: 'error', text: res.error || 'Falha na consulta ao Google Merchant Center.' });
                 return;
             }
-            setFeedback({ type: 'success', text: res.data.message });
+            setFeedback({
+                type: res.data.status === 'succeeded' ? 'success' : 'error',
+                text: res.data.message,
+            });
             await loadOverview();
         } finally {
             setSyncing(false);
