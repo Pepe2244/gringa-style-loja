@@ -21,6 +21,7 @@ export interface MerchantApiOperationPolicy {
     kind: 'read' | 'write';
     method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
     endpointTemplate: string;
+    pathPattern: RegExp;
     description: string;
 }
 
@@ -30,6 +31,7 @@ export const MERCHANT_API_OPERATIONS: Record<MerchantApiOperationId, MerchantApi
         kind: 'read',
         method: 'GET',
         endpointTemplate: '/products/v1/accounts/{account}/products',
+        pathPattern: /^\/products\/v1\/accounts\/\d{4,20}\/products$/,
         description: 'Lista produtos processados e productStatus no Google Merchant Center.',
     },
     get_product: {
@@ -37,6 +39,7 @@ export const MERCHANT_API_OPERATIONS: Record<MerchantApiOperationId, MerchantApi
         kind: 'read',
         method: 'GET',
         endpointTemplate: '/products/v1/accounts/{account}/products/{product}',
+        pathPattern: /^\/products\/v1\/accounts\/\d{4,20}\/products\/[A-Za-z0-9~._:-]+$/,
         description: 'Consulta detalhes e status de um produto específico no GMC.',
     },
     search_reports: {
@@ -44,6 +47,7 @@ export const MERCHANT_API_OPERATIONS: Record<MerchantApiOperationId, MerchantApi
         kind: 'read',
         method: 'POST',
         endpointTemplate: '/reports/v1/accounts/{account}/reports:search',
+        pathPattern: /^\/reports\/v1\/accounts\/\d{4,20}\/reports:search$/,
         description: 'Consulta MCQL somente leitura (usa POST conforme especificação oficial Google).',
     },
     list_data_sources: {
@@ -51,6 +55,7 @@ export const MERCHANT_API_OPERATIONS: Record<MerchantApiOperationId, MerchantApi
         kind: 'read',
         method: 'GET',
         endpointTemplate: '/datasources/v1/accounts/{account}/dataSources',
+        pathPattern: /^\/datasources\/v1\/accounts\/\d{4,20}\/dataSources$/,
         description: 'Lista fontes de dados cadastradas na conta Merchant Center.',
     },
     insert_product_input: {
@@ -58,6 +63,7 @@ export const MERCHANT_API_OPERATIONS: Record<MerchantApiOperationId, MerchantApi
         kind: 'write',
         method: 'POST',
         endpointTemplate: '/products/v1/accounts/{account}/productInputs:insert',
+        pathPattern: /^\/$/,
         description: 'Escrita em productInputs (BLOQUEADO na fase Alpha).',
     },
     patch_product_input: {
@@ -65,6 +71,7 @@ export const MERCHANT_API_OPERATIONS: Record<MerchantApiOperationId, MerchantApi
         kind: 'write',
         method: 'PATCH',
         endpointTemplate: '/products/v1/accounts/{account}/productInputs/{productInput}',
+        pathPattern: /^\/$/,
         description: 'Atualização em productInputs (BLOQUEADO na fase Alpha).',
     },
     delete_product_input: {
@@ -72,6 +79,7 @@ export const MERCHANT_API_OPERATIONS: Record<MerchantApiOperationId, MerchantApi
         kind: 'write',
         method: 'DELETE',
         endpointTemplate: '/products/v1/accounts/{account}/productInputs/{productInput}',
+        pathPattern: /^\/$/,
         description: 'Remoção de productInput (BLOQUEADO na fase Alpha).',
     },
     update_data_source: {
@@ -79,6 +87,7 @@ export const MERCHANT_API_OPERATIONS: Record<MerchantApiOperationId, MerchantApi
         kind: 'write',
         method: 'PATCH',
         endpointTemplate: '/datasources/v1/accounts/{account}/dataSources/{dataSource}',
+        pathPattern: /^\/$/,
         description: 'Alteração de fonte de dados no GMC (BLOQUEADO na fase Alpha).',
     },
 };
@@ -98,14 +107,66 @@ export class MerchantApiWriteBlockedError extends Error {
     }
 }
 
+export class MerchantApiSecurityError extends Error {
+    readonly code: string;
+
+    constructor(message: string, code = 'MERCHANT_API_ALLOWLIST_BLOCKED') {
+        super(message);
+        this.name = 'MerchantApiSecurityError';
+        this.code = code;
+    }
+}
+
+export type MerchantApiErrorCode =
+    | 'HTTP_UNAUTHORIZED'
+    | 'HTTP_FORBIDDEN'
+    | 'HTTP_NOT_FOUND'
+    | 'HTTP_RATE_LIMITED'
+    | 'HTTP_SERVER_ERROR'
+    | 'HTTP_CLIENT_ERROR'
+    | 'INVALID_JSON'
+    | 'PAGINATION_TOKEN_LOOP'
+    | 'TIMEOUT'
+    | 'NETWORK_ERROR';
+
+export class MerchantApiRequestError extends Error {
+    readonly code: MerchantApiErrorCode;
+    readonly httpStatus: number | null;
+    readonly retryable: boolean;
+    readonly retryAfterSeconds: number | null;
+
+    constructor(
+        message: string,
+        opts: {
+            code: MerchantApiErrorCode;
+            httpStatus?: number | null;
+            retryable: boolean;
+            retryAfterSeconds?: number | null;
+        }
+    ) {
+        super(message);
+        this.name = 'MerchantApiRequestError';
+        this.code = opts.code;
+        this.httpStatus = opts.httpStatus ?? null;
+        this.retryable = opts.retryable;
+        this.retryAfterSeconds = opts.retryAfterSeconds ?? null;
+    }
+}
+
 export function assertMerchantApiOperationAllowed(
     operation: MerchantApiOperationId,
     syncMode: MerchantSyncMode,
     writeFeatureFlagEnabled = false
 ): MerchantApiOperationPolicy {
-    const policy = MERCHANT_API_OPERATIONS[operation];
+    if (syncMode !== 'xml_primary_api_readonly' && syncMode !== 'xml_primary_api_supplemental' && syncMode !== 'api_primary') {
+        throw new MerchantApiSecurityError(`Modo de sincronização inválido: ${String(syncMode)}`);
+    }
+
+    const policy = Object.prototype.hasOwnProperty.call(MERCHANT_API_OPERATIONS, operation)
+        ? MERCHANT_API_OPERATIONS[operation]
+        : undefined;
     if (!policy) {
-        throw new Error(`Operação Merchant API desconhecida: ${String(operation)}`);
+        throw new MerchantApiSecurityError(`Operação Merchant API desconhecida: ${String(operation)}`);
     }
 
     if (policy.kind === 'read') {
@@ -120,7 +181,9 @@ export function assertMerchantApiOperationAllowed(
 }
 
 const MERCHANT_API_BASE_URL = 'https://merchantapi.googleapis.com';
+const MERCHANT_API_ORIGIN = 'https://merchantapi.googleapis.com';
 const DEFAULT_API_TIMEOUT_MS = 10000;
+const MAX_WORKER_RETRY_SLEEP_MS = 1500;
 
 export interface GoogleMerchantDestinationStatus {
     reportingContext?: string;
@@ -221,7 +284,64 @@ function sanitizeAccountId(accountId: string): string {
     return cleaned;
 }
 
-async function performAuthorizedMerchantRequest<T>(params: {
+export function validateMerchantApiRequestTarget(
+    policy: MerchantApiOperationPolicy,
+    rawPath: string
+): string {
+    if (typeof rawPath !== 'string' || !rawPath.startsWith('/') || rawPath.startsWith('//')) {
+        throw new MerchantApiSecurityError(
+            `Caminho de requisição Merchant API não permitido para ${policy.id}.`
+        );
+    }
+    if (/[\r\n\\]|\.\.|%2e/i.test(rawPath)) {
+        throw new MerchantApiSecurityError(
+            `Sequência de caminho suspeita bloqueada para ${policy.id}.`
+        );
+    }
+
+    let parsed: URL;
+    try {
+        parsed = new URL(rawPath, MERCHANT_API_BASE_URL);
+    } catch {
+        throw new MerchantApiSecurityError(`URL inválida para operação ${policy.id}.`);
+    }
+
+    if (parsed.origin !== MERCHANT_API_ORIGIN || !policy.pathPattern.test(parsed.pathname)) {
+        throw new MerchantApiSecurityError(
+            `Endpoint fora da allowlist para operação ${policy.id}: ${parsed.pathname}`
+        );
+    }
+
+    return parsed.toString();
+}
+
+function parseRetryAfterSeconds(headerValue: string | null): number | null {
+    if (!headerValue) return null;
+    const trimmed = headerValue.trim();
+    if (/^\d+$/.test(trimmed)) {
+        const secs = Number(trimmed);
+        return Number.isFinite(secs) && secs >= 0 ? Math.min(3600, secs) : null;
+    }
+    const parsedDateMs = Date.parse(trimmed);
+    if (Number.isFinite(parsedDateMs)) {
+        return Math.max(0, Math.min(3600, Math.ceil((parsedDateMs - Date.now()) / 1000)));
+    }
+    return null;
+}
+
+function classifyHttpStatusError(status: number): {
+    code: MerchantApiErrorCode;
+    retryable: boolean;
+} {
+    if (status === 401) return { code: 'HTTP_UNAUTHORIZED', retryable: false };
+    if (status === 403) return { code: 'HTTP_FORBIDDEN', retryable: false };
+    if (status === 404) return { code: 'HTTP_NOT_FOUND', retryable: false };
+    if (status === 429) return { code: 'HTTP_RATE_LIMITED', retryable: true };
+    if (status >= 500 && status <= 599) return { code: 'HTTP_SERVER_ERROR', retryable: true };
+    return { code: 'HTTP_CLIENT_ERROR', retryable: false };
+}
+
+export async function performAuthorizedMerchantRequest<T>(params: {
     operation: MerchantApiOperationId;
     syncMode: MerchantSyncMode;
     writeFeatureFlagEnabled?: boolean;
@@ -230,6 +350,8 @@ async function performAuthorizedMerchantRequest<T>(params: {
     body?: unknown;
     fetchImpl?: typeof fetch;
     timeoutMs?: number;
+    maxRetries?: number;
+    retryBaseDelayMs?: number;
 }): Promise<T> {
     const policy = assertMerchantApiOperationAllowed(
         params.operation,
@@ -237,30 +359,97 @@ async function performAuthorizedMerchantRequest<T>(params: {
         params.writeFeatureFlagEnabled
     );
 
+    const url = validateMerchantApiRequestTarget(policy, params.path);
     const fetchFn = params.fetchImpl ?? fetch;
-    const timeoutMs = Math.min(15000, Math.max(2000, params.timeoutMs ?? DEFAULT_API_TIMEOUT_MS));
-    const url = `${MERCHANT_API_BASE_URL}${params.path}`;
+    const timeoutMs = Math.min(15000, Math.max(50, params.timeoutMs ?? DEFAULT_API_TIMEOUT_MS));
+    const maxRetries = Math.min(3, Math.max(0, params.maxRetries ?? 2));
+    const retryBaseDelayMs = Math.min(1000, Math.max(0, params.retryBaseDelayMs ?? 250));
 
-    const response = await fetchFn(url, {
-        method: policy.method,
-        headers: {
-            Authorization: `Bearer ${params.accessToken}`,
-            Accept: 'application/json',
-            ...(params.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-        },
-        ...(params.body !== undefined ? { body: JSON.stringify(params.body) } : {}),
-        signal: typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal ? AbortSignal.timeout(timeoutMs) : undefined,
-        cache: 'no-store',
-    });
+    let lastError: MerchantApiRequestError | null = null;
 
-    if (!response.ok) {
-        const rawErr = await response.text().catch(() => '');
-        throw new Error(
-            `Google Merchant API (${policy.id}) retornou HTTP ${response.status}: ${redactSensitiveText(rawErr).slice(0, 260)}`
-        );
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        let response: Response;
+        try {
+            response = await fetchFn(url, {
+                method: policy.method,
+                headers: {
+                    Authorization: `Bearer ${params.accessToken}`,
+                    Accept: 'application/json',
+                    ...(params.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+                },
+                ...(params.body !== undefined ? { body: JSON.stringify(params.body) } : {}),
+                signal:
+                    typeof AbortSignal !== 'undefined' && 'timeout' in AbortSignal
+                        ? AbortSignal.timeout(timeoutMs)
+                        : undefined,
+                cache: 'no-store',
+            });
+        } catch (err) {
+            const errName = err instanceof Error ? err.name : '';
+            const isTimeout = errName === 'TimeoutError' || errName === 'AbortError';
+            const rawMsg = redactSensitiveText(err instanceof Error ? err.message : 'Falha de rede');
+            lastError = new MerchantApiRequestError(
+                `Falha de comunicação com Google Merchant API (${policy.id}): ${rawMsg.slice(0, 200)}`,
+                {
+                    code: isTimeout ? 'TIMEOUT' : 'NETWORK_ERROR',
+                    retryable: true,
+                }
+            );
+            if (attempt < maxRetries) {
+                const waitMs = Math.min(MAX_WORKER_RETRY_SLEEP_MS, retryBaseDelayMs * Math.pow(2, attempt));
+                if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+                continue;
+            }
+            throw lastError;
+        }
+
+        if (!response.ok) {
+            const rawErr = await response.text().catch(() => '');
+            const { code, retryable } = classifyHttpStatusError(response.status);
+            const retryAfterSeconds = parseRetryAfterSeconds(response.headers?.get?.('retry-after') ?? null);
+            lastError = new MerchantApiRequestError(
+                `Google Merchant API (${policy.id}) retornou HTTP ${response.status}: ${redactSensitiveText(rawErr).slice(0, 260)}`,
+                {
+                    code,
+                    httpStatus: response.status,
+                    retryable,
+                    retryAfterSeconds,
+                }
+            );
+
+            if (retryable && attempt < maxRetries) {
+                const requestedMs =
+                    retryAfterSeconds !== null ? retryAfterSeconds * 1000 : retryBaseDelayMs * Math.pow(2, attempt);
+                // Se Retry-After exceder o limite seguro do Worker, aborta imediatamente para o backoff da fila
+                if (retryAfterSeconds !== null && requestedMs > MAX_WORKER_RETRY_SLEEP_MS) {
+                    throw lastError;
+                }
+                const waitMs = Math.min(MAX_WORKER_RETRY_SLEEP_MS, requestedMs);
+                if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
+                continue;
+            }
+            throw lastError;
+        }
+
+        try {
+            const parsed = (await response.json()) as T;
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                throw new Error('Estrutura JSON inesperada');
+            }
+            return parsed;
+        } catch {
+            throw new MerchantApiRequestError(
+                `Google Merchant API (${policy.id}) retornou JSON inválido ou malformado.`,
+                {
+                    code: 'INVALID_JSON',
+                    httpStatus: response.status,
+                    retryable: false,
+                }
+            );
+        }
     }
 
-    return (await response.json()) as T;
+    throw lastError ?? new MerchantApiRequestError('Falha inesperada na Merchant API.', { code: 'NETWORK_ERROR', retryable: true });
 }
 
 export async function fetchMerchantAccountProducts(params: {
@@ -270,6 +459,9 @@ export async function fetchMerchantAccountProducts(params: {
     pageSize?: number;
     maxPages?: number;
     fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+    maxRetries?: number;
+    retryBaseDelayMs?: number;
 }): Promise<{
     products: GoogleMerchantProductRecord[];
     pagesFetched: number;
@@ -282,6 +474,7 @@ export async function fetchMerchantAccountProducts(params: {
     const maxPages = Math.min(20, Math.max(1, params.maxPages ?? 5));
 
     const products: GoogleMerchantProductRecord[] = [];
+    const seenPageTokens = new Set<string>();
     let pageToken: string | undefined;
     let pagesFetched = 0;
     let complete = false;
@@ -300,18 +493,36 @@ export async function fetchMerchantAccountProducts(params: {
             path: `/products/v1/accounts/${account}/products?${query.toString()}`,
             accessToken: params.accessToken,
             fetchImpl: params.fetchImpl,
+            timeoutMs: params.timeoutMs,
+            maxRetries: params.maxRetries,
+            retryBaseDelayMs: params.retryBaseDelayMs,
         });
+
+        if (data.products !== undefined && !Array.isArray(data.products)) {
+            throw new MerchantApiRequestError(
+                'Resposta list_products contém campo products inválido (esperado array).',
+                { code: 'INVALID_JSON', retryable: false }
+            );
+        }
 
         pagesFetched += 1;
         if (Array.isArray(data.products)) {
             products.push(...data.products);
         }
 
-        if (!data.nextPageToken) {
+        const nextToken = typeof data.nextPageToken === 'string' ? data.nextPageToken.trim() : '';
+        if (!nextToken) {
             complete = true;
             break;
         }
-        pageToken = data.nextPageToken;
+        if (nextToken === pageToken || seenPageTokens.has(nextToken)) {
+            throw new MerchantApiRequestError(
+                'Paginação inconsistente detectada na Google Merchant API (nextPageToken repetido).',
+                { code: 'PAGINATION_TOKEN_LOOP', retryable: false }
+            );
+        }
+        seenPageTokens.add(nextToken);
+        pageToken = nextToken;
         if (page === maxPages - 1) {
             truncatedByMaxPages = true;
         }
@@ -325,6 +536,9 @@ export async function listMerchantDataSources(params: {
     accessToken: string;
     syncMode?: MerchantSyncMode;
     fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+    maxRetries?: number;
+    retryBaseDelayMs?: number;
 }): Promise<GoogleMerchantDataSourceRecord[]> {
     const account = sanitizeAccountId(params.accountId);
     const syncMode = params.syncMode ?? 'xml_primary_api_readonly';
@@ -337,7 +551,17 @@ export async function listMerchantDataSources(params: {
         path: `/datasources/v1/accounts/${account}/dataSources?pageSize=50`,
         accessToken: params.accessToken,
         fetchImpl: params.fetchImpl,
+        timeoutMs: params.timeoutMs,
+        maxRetries: params.maxRetries,
+        retryBaseDelayMs: params.retryBaseDelayMs,
     });
+
+    if (data.dataSources !== undefined && !Array.isArray(data.dataSources)) {
+        throw new MerchantApiRequestError(
+            'Resposta list_data_sources contém campo dataSources inválido.',
+            { code: 'INVALID_JSON', retryable: false }
+        );
+    }
 
     return Array.isArray(data.dataSources) ? data.dataSources : [];
 }
@@ -349,6 +573,9 @@ export async function searchMerchantReports(params: {
     syncMode?: MerchantSyncMode;
     pageSize?: number;
     fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+    maxRetries?: number;
+    retryBaseDelayMs?: number;
 }): Promise<Record<string, unknown>[]> {
     const account = sanitizeAccountId(params.accountId);
     const syncMode = params.syncMode ?? 'xml_primary_api_readonly';
@@ -369,6 +596,9 @@ export async function searchMerchantReports(params: {
             pageSize: Math.min(1000, Math.max(1, params.pageSize ?? 250)),
         },
         fetchImpl: params.fetchImpl,
+        timeoutMs: params.timeoutMs,
+        maxRetries: params.maxRetries,
+        retryBaseDelayMs: params.retryBaseDelayMs,
     });
 
     return Array.isArray(data.results) ? data.results : [];

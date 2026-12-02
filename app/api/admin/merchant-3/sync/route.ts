@@ -6,9 +6,11 @@ import { createSupabaseAdminClient } from '@/lib/supabase-admin';
 
 export const dynamic = 'force-dynamic';
 
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
+
 export async function POST() {
     if (!(await isAdminAuthenticated())) {
-        return NextResponse.json({ error: 'Não autorizado.' }, { status: 401 });
+        return NextResponse.json({ error: 'Não autorizado.' }, { status: 401, headers: NO_STORE_HEADERS });
     }
 
     try {
@@ -17,11 +19,11 @@ export async function POST() {
             actor: 'admin_session',
             trigger: 'admin_manual',
         });
-        return NextResponse.json({ success: true, data: result }, { status: 200 });
+        return NextResponse.json({ success: true, data: result }, { status: 200, headers: NO_STORE_HEADERS });
     } catch (error) {
         const safeMessage = redactSensitiveText(
             error instanceof Error ? error.message : 'Erro na sincronização somente leitura.'
         );
-        return NextResponse.json({ success: false, error: safeMessage }, { status: 400 });
+        return NextResponse.json({ success: false, error: safeMessage }, { status: 400, headers: NO_STORE_HEADERS });
     }
 }

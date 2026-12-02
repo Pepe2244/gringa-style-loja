@@ -743,7 +743,10 @@ export interface Database {
                     config: Json
                     last_fencing_token: number
                     last_synced_account_id: string | null
+                    last_attempt_at: string | null
                     last_sync_at: string | null
+                    last_complete_sync_at: string | null
+                    last_sync_status: 'succeeded' | 'partial' | 'failed' | 'dead_letter' | 'cancelled' | null
                     last_error: string | null
                     created_at: string
                     updated_at: string
@@ -759,7 +762,10 @@ export interface Database {
                     config?: Json
                     last_fencing_token?: number
                     last_synced_account_id?: string | null
+                    last_attempt_at?: string | null
                     last_sync_at?: string | null
+                    last_complete_sync_at?: string | null
+                    last_sync_status?: 'succeeded' | 'partial' | 'failed' | 'dead_letter' | 'cancelled' | null
                     last_error?: string | null
                     created_at?: string
                     updated_at?: string
@@ -775,7 +781,10 @@ export interface Database {
                     config?: Json
                     last_fencing_token?: number
                     last_synced_account_id?: string | null
+                    last_attempt_at?: string | null
                     last_sync_at?: string | null
+                    last_complete_sync_at?: string | null
+                    last_sync_status?: 'succeeded' | 'partial' | 'failed' | 'dead_letter' | 'cancelled' | null
                     last_error?: string | null
                     created_at?: string
                     updated_at?: string
@@ -913,6 +922,11 @@ export interface Database {
                     resolution_hint: string | null
                     status: 'open' | 'resolved' | 'ignored'
                     fencing_token: number
+                    ignored_at: string | null
+                    ignored_by: string | null
+                    ignore_reason: string | null
+                    severity_changed_while_ignored: boolean
+                    previous_severity: string | null
                     first_seen_at: string
                     last_seen_at: string
                     resolved_at: string | null
@@ -934,6 +948,11 @@ export interface Database {
                     resolution_hint?: string | null
                     status?: 'open' | 'resolved' | 'ignored'
                     fencing_token?: number
+                    ignored_at?: string | null
+                    ignored_by?: string | null
+                    ignore_reason?: string | null
+                    severity_changed_while_ignored?: boolean
+                    previous_severity?: string | null
                     first_seen_at?: string
                     last_seen_at?: string
                     resolved_at?: string | null
@@ -955,6 +974,11 @@ export interface Database {
                     resolution_hint?: string | null
                     status?: 'open' | 'resolved' | 'ignored'
                     fencing_token?: number
+                    ignored_at?: string | null
+                    ignored_by?: string | null
+                    ignore_reason?: string | null
+                    severity_changed_while_ignored?: boolean
+                    previous_severity?: string | null
                     first_seen_at?: string
                     last_seen_at?: string
                     resolved_at?: string | null
@@ -1099,6 +1123,7 @@ export interface Database {
                     p_issues: Json
                     p_reconciliation_scopes: Json
                     p_result_summary: Json
+                    p_final_status?: 'succeeded' | 'partial'
                 }
                 Returns: Record<string, unknown>
             }
@@ -1108,6 +1133,16 @@ export interface Database {
                     p_lease_owner: string
                     p_fencing_token: number
                     p_error_message: string
+                    p_terminal?: boolean
+                }
+                Returns: Record<string, unknown>
+            }
+            admin_transition_merchant_issue_status: {
+                Args: {
+                    p_issue_id: string
+                    p_target_status: 'open' | 'ignored' | 'resolved'
+                    p_actor: string
+                    p_reason?: string | null
                 }
                 Returns: Record<string, unknown>
             }

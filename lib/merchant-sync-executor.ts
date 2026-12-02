@@ -7,6 +7,9 @@ import {
     fetchMerchantAccountProducts,
     listMerchantDataSources,
     mapGoogleProductToStatusAndIssues,
+    MerchantApiRequestError,
+    MerchantApiSecurityError,
+    MerchantApiWriteBlockedError,
     type GoogleMerchantDataSourceRecord,
     type GoogleMerchantProductRecord,
     type LocalCatalogProductRef,
@@ -16,9 +19,12 @@ import {
 } from './merchant-api-client.ts';
 import {
     buildGranularReconciliationPlan,
+    classifyMerchantSyncOutcome,
+    evaluateMerchant3KillSwitches,
     isMerchant3AlphaFeatureEnabled,
     sanitizeAuditState,
     type GranularReconciliationScope,
+    type MerchantPartialReason,
     type ProductReconciliationObservation,
 } from './merchant-sync-core.ts';
 
@@ -32,6 +38,7 @@ export interface SyncIntegrationRow {
     enabled: boolean;
     sync_mode?: string | null;
     merchant_account_id?: string | null;
+    config?: unknown;
     last_fencing_token?: number | null;
     last_synced_account_id?: string | null;
 }
@@ -78,13 +85,17 @@ export interface MerchantSyncPersistenceAdapter {
         p_issues: unknown[];
         p_reconciliation_scopes: GranularReconciliationScope[];
         p_result_summary: Record<string, unknown>;
+        p_final_status?: 'succeeded' | 'partial';
     }): Promise<{
         data: {
             committed?: boolean;
+            cancelled?: boolean;
             reason?: string;
+            final_status?: 'succeeded' | 'partial';
             statuses_upserted?: number;
             issues_upserted?: number;
             issues_resolved?: number;
+            ignored_preserved?: number;
             reconciliation_scopes_applied?: number;
             fencing_token?: number;
         } | null;
@@ -95,6 +106,7 @@ export interface MerchantSyncPersistenceAdapter {
         p_lease_owner: string;
         p_fencing_token: number;
         p_error_message: string;
+        p_terminal?: boolean;
     }): Promise<{
         data: { updated?: boolean; reason?: string; next_status?: string } | null;
         error: SyncDbError | null;
@@ -121,21 +133,28 @@ export interface RunMerchantReadOnlySyncOptions {
 export interface RunMerchantReadOnlySyncResult {
     jobId: string;
     fencingToken: number;
-    status: 'succeeded' | 'skipped_locked' | 'lease_lost' | 'failed';
+    status: 'succeeded' | 'partial' | 'skipped_locked' | 'lease_lost' | 'cancelled' | 'failed';
+    partialReasons: MerchantPartialReason[];
     productsFetched: number;
+    pagesFetched: number;
     matchedLocalProducts: number;
     unmatchedGoogleProducts: number;
+    duplicateOfferIdsCount: number;
+    observedContexts: string[];
     openIssuesSynced: number;
     issuesResolved: number;
+    ignoredPreserved: number;
     reconciliationApplied: boolean;
     reconciliationScopesCount: number;
     reconciliationReason: string;
     dataSourcesFound: number;
+    durationMs: number;
     message: string;
 }
 
 export interface MerchantReadOnlySyncDeps {
     isFeatureEnabled?: () => boolean;
+    writeLocked?: boolean;
     getAuthStatus?: () => GoogleAuthConfigStatus;
     getAccessToken?: () => Promise<string>;
     fetchProducts?: (params: {
@@ -161,14 +180,53 @@ function formatDbError(prefix: string, err: SyncDbError): Error {
     return new Error(`${prefix}: ${redactSensitiveText(err.message || 'Erro de banco de dados.')}`);
 }
 
+function isTerminalSyncError(error: unknown): boolean {
+    if (error instanceof MerchantApiSecurityError || error instanceof MerchantApiWriteBlockedError) {
+        return true;
+    }
+    if (error instanceof MerchantApiRequestError) {
+        return !error.retryable;
+    }
+    return false;
+}
+
 export async function executeMerchantReadOnlySync(
     db: MerchantSyncPersistenceAdapter,
     options: RunMerchantReadOnlySyncOptions,
     deps: MerchantReadOnlySyncDeps
 ): Promise<RunMerchantReadOnlySyncResult> {
+    const startNow = deps.now ? deps.now() : new Date();
+    const startMs = startNow.getTime();
+    const getDurationMs = () => Math.max(0, (deps.now ? deps.now() : new Date()).getTime() - startMs);
+
     const featureEnabled = deps.isFeatureEnabled ? deps.isFeatureEnabled() : isMerchant3AlphaFeatureEnabled();
-    if (!featureEnabled) {
-        throw new Error('Feature flag MERCHANT_3_ALPHA_ENABLED está desativada.');
+    const writeLocked = deps.writeLocked ?? true;
+
+    const integrationRes = await db.getIntegration();
+    if (integrationRes.error) {
+        throw formatDbError('Falha ao consultar merchant_integrations', integrationRes.error);
+    }
+
+    const integration = integrationRes.data;
+    const normalizedIntegrationForCheck = integration
+        ? {
+              enabled: integration.enabled,
+              sync_mode: integration.sync_mode ?? 'xml_primary_api_readonly',
+              merchant_account_id: integration.merchant_account_id,
+              config:
+                  integration.config !== undefined
+                      ? integration.config
+                      : { write_locked: true, alpha_readonly: true },
+          }
+        : null;
+
+    const killSwitch = evaluateMerchant3KillSwitches({
+        featureEnabled,
+        writeLocked,
+        integration: normalizedIntegrationForCheck,
+    });
+    if (!killSwitch.allowed) {
+        throw new Error(killSwitch.reasons[0] || 'Integração Merchant 3.0 bloqueada pelo kill switch.');
     }
 
     const authStatus = deps.getAuthStatus ? deps.getAuthStatus() : getGoogleAuthConfigStatus();
@@ -179,31 +237,17 @@ export async function executeMerchantReadOnlySync(
         );
     }
 
-    const integrationRes = await db.getIntegration();
-    if (integrationRes.error) {
-        throw formatDbError('Falha ao consultar merchant_integrations', integrationRes.error);
-    }
-
-    const integration = integrationRes.data;
-    if (!integration || !integration.enabled) {
-        throw new Error('Integração Google Merchant 3.0 Alpha está desativada no painel.');
-    }
-
-    const accountId = integration.merchant_account_id?.trim();
-    if (!accountId) {
-        throw new Error('Merchant Account ID não configurado em merchant_integrations.');
-    }
+    const accountId = integration!.merchant_account_id!.trim();
 
     if (!deps.getAccessToken) {
         throw new Error('Provedor de token OAuth Google não fornecido.');
     }
 
-    const now = deps.now ? deps.now() : new Date();
     const randomId = deps.randomId ?? (() => globalThis.crypto.randomUUID());
     const enforcedSyncMode: MerchantSyncMode = 'xml_primary_api_readonly';
     const leaseSeconds = Math.max(30, Math.min(900, options.leaseSeconds ?? 120));
 
-    const bucket = options.bucketKey || `${now.toISOString().slice(0, 16)}:${randomId().slice(0, 8)}`;
+    const bucket = options.bucketKey || `${startNow.toISOString().slice(0, 16)}:${randomId().slice(0, 8)}`;
     const idempotencyKey = `google_merchant:readonly_pull:${bucket
         .trim()
         .toLowerCase()
@@ -216,7 +260,7 @@ export async function executeMerchantReadOnlySync(
         idempotency_key: idempotencyKey,
         status: 'queued',
         max_attempts: 3,
-        next_run_at: now.toISOString(),
+        next_run_at: startNow.toISOString(),
         payload: {
             trigger: options.trigger,
             sync_mode: enforcedSyncMode,
@@ -245,16 +289,22 @@ export async function executeMerchantReadOnlySync(
             jobId: queueRes.data?.id || idempotencyKey,
             fencingToken: 0,
             status: 'skipped_locked',
+            partialReasons: [],
             productsFetched: 0,
+            pagesFetched: 0,
             matchedLocalProducts: 0,
             unmatchedGoogleProducts: 0,
+            duplicateOfferIdsCount: 0,
+            observedContexts: [],
             openIssuesSynced: 0,
             issuesResolved: 0,
+            ignoredPreserved: 0,
             reconciliationApplied: false,
             reconciliationScopesCount: 0,
-            reconciliationReason: 'Lock ativo ou aguardando backoff.',
+            reconciliationReason: 'Lock ativo, integração desativada ou aguardando backoff.',
             dataSourcesFound: 0,
-            message: 'Já existe uma sincronização em andamento ou aguardando janela de retry.',
+            durationMs: getDurationMs(),
+            message: 'Já existe uma sincronização em andamento, integração desativada ou aguardando janela de retry.',
         };
     }
 
@@ -270,6 +320,7 @@ export async function executeMerchantReadOnlySync(
         const fetchFn = deps.fetchProducts ?? fetchMerchantAccountProducts;
         const listDataSourcesFn = deps.listDataSources ?? listMerchantDataSources;
 
+        let dataSourcesError = false;
         const [productsResult, dataSources, localProductsRes] = await Promise.all([
             fetchFn({
                 accountId,
@@ -280,7 +331,14 @@ export async function executeMerchantReadOnlySync(
                 accountId,
                 accessToken,
                 syncMode: enforcedSyncMode,
-            }).catch((): GoogleMerchantDataSourceRecord[] => []),
+            }).catch((err): GoogleMerchantDataSourceRecord[] => {
+                dataSourcesError = true;
+                console.warn(
+                    '[Merchant3Alpha] Falha não-terminal ao listar dataSources:',
+                    redactSensitiveText(err instanceof Error ? err.message : 'Erro desconhecido')
+                );
+                return [];
+            }),
             db.listLocalProducts(),
         ]);
 
@@ -302,16 +360,22 @@ export async function executeMerchantReadOnlySync(
                 jobId,
                 fencingToken,
                 status: 'lease_lost',
+                partialReasons: [],
                 productsFetched: productsResult.products.length,
+                pagesFetched: productsResult.pagesFetched,
                 matchedLocalProducts: 0,
                 unmatchedGoogleProducts: 0,
+                duplicateOfferIdsCount: 0,
+                observedContexts: [],
                 openIssuesSynced: 0,
                 issuesResolved: 0,
+                ignoredPreserved: 0,
                 reconciliationApplied: false,
                 reconciliationScopesCount: 0,
                 reconciliationReason: 'Lease ou fencing token expirado antes do commit.',
                 dataSourcesFound: dataSources.length,
-                message: 'Execução abortada sem gravar dados: este worker perdeu a propriedade da lease para uma execução mais recente.',
+                durationMs: getDurationMs(),
+                message: 'Execução abortada sem gravar dados: este worker perdeu a propriedade da lease ou a integração foi desativada.',
             };
         }
 
@@ -320,7 +384,11 @@ export async function executeMerchantReadOnlySync(
         const issuesToUpsert: unknown[] = [];
         const observations: ProductReconciliationObservation[] = [];
         const seenIssueKeys = new Set<string>();
+        const seenOfferIds = new Set<string>();
+        const observedContextSet = new Set<string>();
         let unmatchedGoogleProducts = 0;
+        let duplicateOfferIdsCount = 0;
+        let incompleteObservationsCount = 0;
 
         const approvalPriority: Record<NormalizedApprovalStatus, number> = {
             disapproved: 5,
@@ -331,8 +399,25 @@ export async function executeMerchantReadOnlySync(
         };
 
         for (const googleProduct of productsResult.products) {
+            const rawOfferId = (googleProduct.offerId || googleProduct.name || '').trim();
+            if (rawOfferId) {
+                if (seenOfferIds.has(rawOfferId)) {
+                    duplicateOfferIdsCount += 1;
+                } else {
+                    seenOfferIds.add(rawOfferId);
+                }
+            }
+
             const mapped = mapGoogleProductToStatusAndIssues(googleProduct, localProducts, accountId);
+            for (const ctx of mapped.observedReportingContexts) {
+                observedContextSet.add(ctx);
+            }
+
             if (mapped.statusRow) {
+                if (!mapped.hasProductStatus || !mapped.hasCompleteItemLevelIssues) {
+                    incompleteObservationsCount += 1;
+                }
+
                 const existing = statusRowMap.get(mapped.statusRow.produto_id);
                 if (!existing) {
                     statusRowMap.set(mapped.statusRow.produto_id, mapped.statusRow);
@@ -371,31 +456,52 @@ export async function executeMerchantReadOnlySync(
         }
 
         const statusRowsToUpsert = Array.from(statusRowMap.values());
+        const observedContexts = Array.from(observedContextSet).sort();
 
         const reconciliationPlan = buildGranularReconciliationPlan({
             hasApiErrors: false,
             paginationComplete: productsResult.complete,
             truncatedByMaxPages: productsResult.truncatedByMaxPages,
             currentAccountId: accountId,
-            previousAccountId: integration.last_synced_account_id ?? null,
+            previousAccountId: integration!.last_synced_account_id ?? null,
             googleProductsCount: productsResult.products.length,
             localActiveProductsCount: localProducts.length,
             observations,
         });
 
+        const outcome = classifyMerchantSyncOutcome({
+            paginationComplete: productsResult.complete,
+            truncatedByMaxPages: productsResult.truncatedByMaxPages,
+            dataSourcesError,
+            googleProductsCount: productsResult.products.length,
+            localActiveProductsCount: localProducts.length,
+            matchedLocalProductsCount: statusRowsToUpsert.length,
+            unmatchedGoogleProductsCount: unmatchedGoogleProducts,
+            duplicateOfferIdsCount,
+            incompleteObservationsCount,
+        });
+
+        const durationMs = getDurationMs();
         const resultSummary = {
             accountId,
             fencingToken,
+            finalStatus: outcome.finalStatus,
+            partialReasons: outcome.partialReasons,
             productsFetched: productsResult.products.length,
             pagesFetched: productsResult.pagesFetched,
             paginationComplete: productsResult.complete,
+            truncatedByMaxPages: productsResult.truncatedByMaxPages,
             matchedLocalProducts: statusRowsToUpsert.length,
             unmatchedGoogleProducts,
+            duplicateOfferIdsCount,
+            observedContexts,
             openIssuesSynced: issuesToUpsert.length,
             reconciliationEligible: reconciliationPlan.eligible,
             reconciliationScopesCount: reconciliationPlan.scopes.length,
             reconciliationReason: reconciliationPlan.reason,
             dataSourcesFound: dataSources.length,
+            dataSourcesError,
+            durationMs,
             syncMode: enforcedSyncMode,
         };
 
@@ -408,6 +514,7 @@ export async function executeMerchantReadOnlySync(
             p_issues: issuesToUpsert,
             p_reconciliation_scopes: reconciliationPlan.scopes,
             p_result_summary: resultSummary,
+            p_final_status: outcome.finalStatus,
         });
 
         if (commitRes.error) {
@@ -415,33 +522,47 @@ export async function executeMerchantReadOnlySync(
         }
 
         if (!commitRes.data || commitRes.data.committed !== true) {
+            const isCancelled = commitRes.data?.cancelled === true || commitRes.data?.reason === 'INTEGRATION_DISABLED';
             return {
                 jobId,
                 fencingToken,
-                status: 'lease_lost',
+                status: isCancelled ? 'cancelled' : 'lease_lost',
+                partialReasons: outcome.partialReasons,
                 productsFetched: productsResult.products.length,
+                pagesFetched: productsResult.pagesFetched,
                 matchedLocalProducts: 0,
                 unmatchedGoogleProducts: 0,
+                duplicateOfferIdsCount,
+                observedContexts,
                 openIssuesSynced: 0,
                 issuesResolved: 0,
+                ignoredPreserved: 0,
                 reconciliationApplied: false,
                 reconciliationScopesCount: 0,
                 reconciliationReason: commitRes.data?.reason || 'FENCING_TOKEN_OR_LEASE_LOST',
                 dataSourcesFound: dataSources.length,
-                message: 'Commit rejeitado pelo banco: fencing token obsoleto ou lease perdida para outro worker.',
+                durationMs: getDurationMs(),
+                message: isCancelled
+                    ? 'Execução cancelada sem gravar dados: integração foi desativada durante a execução.'
+                    : 'Commit rejeitado pelo banco: fencing token obsoleto, conta divergente ou lease perdida.',
             };
         }
 
         const issuesResolved = Number(commitRes.data.issues_resolved || 0);
+        const ignoredPreserved = Number(commitRes.data.ignored_preserved || 0);
+        const finalStatus = commitRes.data.final_status === 'partial' ? 'partial' : outcome.finalStatus;
 
         const auditRes = await db.insertAuditLog({
             actor: options.actor,
-            action: 'merchant_3_readonly_sync_succeeded',
+            action:
+                finalStatus === 'partial'
+                    ? 'merchant_3_readonly_sync_partial'
+                    : 'merchant_3_readonly_sync_succeeded',
             entity_type: 'merchant_sync_jobs',
             entity_id: jobId,
             before_state: null,
-            after_state: sanitizeAuditState({ ...resultSummary, issuesResolved }),
-            metadata: { trigger: options.trigger, fencingToken },
+            after_state: sanitizeAuditState({ ...resultSummary, issuesResolved, ignoredPreserved }),
+            metadata: { trigger: options.trigger, fencingToken, finalStatus },
         });
         if (auditRes.error) {
             console.warn('[Merchant3Alpha] Aviso não-bloqueante ao gravar audit_logs após commit:', auditRes.error.message);
@@ -450,28 +571,39 @@ export async function executeMerchantReadOnlySync(
         return {
             jobId,
             fencingToken,
-            status: 'succeeded',
+            status: finalStatus,
+            partialReasons: outcome.partialReasons,
             productsFetched: productsResult.products.length,
+            pagesFetched: productsResult.pagesFetched,
             matchedLocalProducts: statusRowsToUpsert.length,
             unmatchedGoogleProducts,
+            duplicateOfferIdsCount,
+            observedContexts,
             openIssuesSynced: issuesToUpsert.length,
             issuesResolved,
+            ignoredPreserved,
             reconciliationApplied: reconciliationPlan.scopes.length > 0,
             reconciliationScopesCount: reconciliationPlan.scopes.length,
             reconciliationReason: reconciliationPlan.reason,
             dataSourcesFound: dataSources.length,
-            message: `Consulta somente leitura concluída (token #${fencingToken}): ${productsResult.products.length} produto(s) no Google, ${statusRowsToUpsert.length} associado(s) ao catálogo local.`,
+            durationMs,
+            message:
+                finalStatus === 'partial'
+                    ? `Consulta parcial concluída (token #${fencingToken}): ${productsResult.products.length} produto(s) no Google, ${statusRowsToUpsert.length} associado(s). Motivo(s): ${outcome.partialReasons.join(', ')}.`
+                    : `Consulta completa somente leitura concluída (token #${fencingToken}): ${productsResult.products.length} produto(s) no Google, ${statusRowsToUpsert.length} associado(s) ao catálogo local.`,
         };
     } catch (error) {
         const safeError = redactSensitiveText(
             error instanceof Error ? error.message : 'Erro na sincronização Merchant API.'
         );
+        const terminal = isTerminalSyncError(error);
 
         const failRes = await db.failJob({
             p_job_id: jobId,
             p_lease_owner: leaseOwner,
             p_fencing_token: fencingToken,
             p_error_message: safeError,
+            p_terminal: terminal,
         });
         if (failRes.error) {
             console.error('[Merchant3Alpha] Erro ao registrar falha de job:', failRes.error.message);
@@ -485,6 +617,8 @@ export async function executeMerchantReadOnlySync(
             before_state: null,
             after_state: sanitizeAuditState({
                 fencingToken,
+                terminal,
+                durationMs: getDurationMs(),
                 failUpdated: failRes.data?.updated ?? false,
                 nextStatus: failRes.data?.next_status ?? 'unknown',
                 error: safeError,

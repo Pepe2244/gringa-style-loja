@@ -64,7 +64,8 @@ export function buildMerchantIssueKey(params: {
         (value || fallback)
             .trim()
             .toLowerCase()
-            .replace(/[^a-z0-9:_-]+/g, '_')
+            .replace(/[^a-z0-9_-]+/g, '_')
+            .replace(/^_+|_+$/g, '')
             .slice(0, maxLen) || fallback;
 
     return [
@@ -275,6 +276,138 @@ export function evaluateIssueReconciliationEligibility(params: {
     return {
         allowReconciliation: true,
         reason: 'Consulta completa, conta consistente e cobertura mínima validada.',
+    };
+}
+
+export interface KillSwitchIntegrationInput {
+    enabled?: boolean | null;
+    sync_mode?: string | null;
+    merchant_account_id?: string | null;
+    config?: unknown;
+}
+
+export interface KillSwitchEvaluation {
+    allowed: boolean;
+    reasons: string[];
+}
+
+/**
+ * Alpha.4: validacao fail-closed de todos os kill switches antes de qualquer chamada externa.
+ */
+export function evaluateMerchant3KillSwitches(params: {
+    featureEnabled: boolean;
+    writeLocked: boolean;
+    integration: KillSwitchIntegrationInput | null | undefined;
+}): KillSwitchEvaluation {
+    const reasons: string[] = [];
+
+    if (!params.featureEnabled) {
+        reasons.push('Feature flag MERCHANT_3_ALPHA_ENABLED está desativada.');
+    }
+    if (params.writeLocked !== true) {
+        reasons.push('ALPHA_WRITE_LOCKED deve permanecer true na fase Alpha.');
+    }
+
+    const integration = params.integration;
+    if (!integration) {
+        reasons.push('Registro merchant_integrations não encontrado.');
+        return { allowed: false, reasons };
+    }
+
+    if (integration.enabled !== true) {
+        reasons.push('Integração Google Merchant 3.0 Alpha está desativada no painel.');
+    }
+    if (integration.sync_mode !== 'xml_primary_api_readonly') {
+        reasons.push(
+            `sync_mode inválido para Alpha (${String(integration.sync_mode || 'null')}); exigido xml_primary_api_readonly.`
+        );
+    }
+
+    const cfg =
+        integration.config && typeof integration.config === 'object' && !Array.isArray(integration.config)
+            ? (integration.config as Record<string, unknown>)
+            : null;
+    if (!cfg || cfg.write_locked !== true || cfg.alpha_readonly !== true) {
+        reasons.push('Configuração de segurança write_locked/alpha_readonly ausente ou contraditória.');
+    }
+
+    const accountId = typeof integration.merchant_account_id === 'string' ? integration.merchant_account_id.trim() : '';
+    if (!/^\d{4,20}$/.test(accountId)) {
+        reasons.push('Merchant Account ID ausente ou inválido (deve conter 4 a 20 dígitos).');
+    }
+
+    return {
+        allowed: reasons.length === 0,
+        reasons,
+    };
+}
+
+export type MerchantSyncFinalStatus = 'succeeded' | 'partial';
+
+export type MerchantPartialReason =
+    | 'PAGINATION_INCOMPLETE'
+    | 'TRUNCATED_BY_MAX_PAGES'
+    | 'DATA_SOURCES_FETCH_FAILED'
+    | 'EMPTY_GOOGLE_RESPONSE_WITH_LOCAL_CATALOG'
+    | 'INCOMPLETE_PRODUCT_STATUS_OR_ISSUES'
+    | 'UNMATCHED_GOOGLE_PRODUCTS'
+    | 'DUPLICATE_OFFER_IDS';
+
+export interface MerchantSyncOutcomeClassification {
+    finalStatus: MerchantSyncFinalStatus;
+    partialReasons: MerchantPartialReason[];
+    summaryMessage: string;
+}
+
+/**
+ * Alpha.4: classifica formalmente o resultado entre 'succeeded' (completo e validado)
+ * e 'partial' (aproveitavel porem incompleto), nunca registrando 'succeeded' quando houver lacunas.
+ */
+export function classifyMerchantSyncOutcome(params: {
+    paginationComplete: boolean;
+    truncatedByMaxPages: boolean;
+    dataSourcesError: boolean;
+    googleProductsCount: number;
+    localActiveProductsCount: number;
+    matchedLocalProductsCount: number;
+    unmatchedGoogleProductsCount: number;
+    duplicateOfferIdsCount: number;
+    incompleteObservationsCount: number;
+}): MerchantSyncOutcomeClassification {
+    const partialReasons: MerchantPartialReason[] = [];
+
+    if (!params.paginationComplete) {
+        partialReasons.push('PAGINATION_INCOMPLETE');
+    }
+    if (params.truncatedByMaxPages) {
+        partialReasons.push('TRUNCATED_BY_MAX_PAGES');
+    }
+    if (params.dataSourcesError) {
+        partialReasons.push('DATA_SOURCES_FETCH_FAILED');
+    }
+    if (params.googleProductsCount === 0 && params.localActiveProductsCount > 0) {
+        partialReasons.push('EMPTY_GOOGLE_RESPONSE_WITH_LOCAL_CATALOG');
+    }
+    if (params.incompleteObservationsCount > 0) {
+        partialReasons.push('INCOMPLETE_PRODUCT_STATUS_OR_ISSUES');
+    }
+    if (params.unmatchedGoogleProductsCount > 0) {
+        partialReasons.push('UNMATCHED_GOOGLE_PRODUCTS');
+    }
+    if (params.duplicateOfferIdsCount > 0) {
+        partialReasons.push('DUPLICATE_OFFER_IDS');
+    }
+
+    const finalStatus: MerchantSyncFinalStatus = partialReasons.length === 0 ? 'succeeded' : 'partial';
+    const summaryMessage =
+        finalStatus === 'succeeded'
+            ? 'Consulta completa e validada.'
+            : `Consulta parcial (${partialReasons.join(', ')}).`;
+
+    return {
+        finalStatus,
+        partialReasons,
+        summaryMessage,
     };
 }
 

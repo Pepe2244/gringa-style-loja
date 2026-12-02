@@ -51,7 +51,10 @@ export interface MerchantIntegrationView {
     dataSourceId: string | null;
     gscSiteUrl: string | null;
     ga4PropertyId: string | null;
+    lastAttemptAt: string | null;
     lastSyncAt: string | null;
+    lastCompleteSyncAt: string | null;
+    lastSyncStatus: 'succeeded' | 'partial' | 'failed' | 'dead_letter' | 'cancelled' | null;
     lastError: string | null;
     writeLocked: boolean;
 }
@@ -81,6 +84,11 @@ export interface MerchantIssueView {
     detail: string | null;
     resolution_hint: string | null;
     status: 'open' | 'resolved' | 'ignored';
+    ignored_at?: string | null;
+    ignored_by?: string | null;
+    ignore_reason?: string | null;
+    severity_changed_while_ignored?: boolean;
+    previous_severity?: string | null;
     last_seen_at: string;
 }
 
@@ -126,13 +134,20 @@ export interface Merchant3AlphaOverview {
     };
     commerceReadiness: CommerceReadinessReport;
     statusSummary: {
+        totalLocalProducts: number;
         totalSynced: number;
+        unverifiedLocalProducts: number;
         approved: number;
         limited: number;
         pending: number;
         disapproved: number;
         unknown: number;
         openIssues: number;
+        resolvedIssues: number;
+        ignoredIssues: number;
+        localIssues: number;
+        googleIssues: number;
+        severityAlertsCount: number;
     };
     productStatuses: MerchantProductStatusView[];
     issues: MerchantIssueView[];
@@ -245,7 +260,10 @@ export async function getMerchant3AlphaOverview(
         dataSourceId: null,
         gscSiteUrl: null,
         ga4PropertyId: null,
+        lastAttemptAt: null,
         lastSyncAt: null,
+        lastCompleteSyncAt: null,
+        lastSyncStatus: null,
         lastError: null,
         writeLocked: ALPHA_WRITE_LOCKED,
     };
@@ -296,13 +314,20 @@ export async function getMerchant3AlphaOverview(
             credentialsStatus,
             commerceReadiness,
             statusSummary: {
+                totalLocalProducts: products.length,
                 totalSynced: 0,
+                unverifiedLocalProducts: products.length,
                 approved: 0,
                 limited: 0,
                 pending: 0,
                 disapproved: 0,
                 unknown: 0,
                 openIssues: 0,
+                resolvedIssues: 0,
+                ignoredIssues: 0,
+                localIssues: 0,
+                googleIssues: 0,
+                severityAlertsCount: 0,
             },
             productStatuses: [],
             issues: [],
@@ -332,7 +357,10 @@ export async function getMerchant3AlphaOverview(
               dataSourceId: row.data_source_id ?? null,
               gscSiteUrl: row.gsc_site_url ?? null,
               ga4PropertyId: row.ga4_property_id ?? null,
+              lastAttemptAt: row.last_attempt_at ?? null,
               lastSyncAt: row.last_sync_at ?? null,
+              lastCompleteSyncAt: row.last_complete_sync_at ?? null,
+              lastSyncStatus: row.last_sync_status ?? null,
               lastError: row.last_error ?? null,
               writeLocked: ALPHA_WRITE_LOCKED,
           }
@@ -362,15 +390,29 @@ export async function getMerchant3AlphaOverview(
 
     const issues = (issuesRes.data || []) as MerchantIssueView[];
     const openIssues = issues.filter((issue) => issue.status === 'open').length;
+    const resolvedIssues = issues.filter((issue) => issue.status === 'resolved').length;
+    const ignoredIssues = issues.filter((issue) => issue.status === 'ignored').length;
+    const googleIssues = issues.filter((issue) => issue.source === 'google_merchant_api').length;
+    const localIssues = issues.length - googleIssues;
+    const severityAlertsCount = issues.filter(
+        (issue) => issue.status === 'ignored' && Boolean(issue.severity_changed_while_ignored)
+    ).length;
 
     const statusSummary = {
+        totalLocalProducts: products.length,
         totalSynced: productStatuses.length,
+        unverifiedLocalProducts: Math.max(0, products.length - productStatuses.length),
         approved: productStatuses.filter((item) => item.approval_status === 'approved').length,
         limited: productStatuses.filter((item) => item.approval_status === 'limited').length,
         pending: productStatuses.filter((item) => item.approval_status === 'pending').length,
         disapproved: productStatuses.filter((item) => item.approval_status === 'disapproved').length,
         unknown: productStatuses.filter((item) => item.approval_status === 'unknown').length,
         openIssues,
+        resolvedIssues,
+        ignoredIssues,
+        localIssues,
+        googleIssues,
+        severityAlertsCount,
     };
 
     return {
@@ -409,6 +451,17 @@ export async function saveMerchantIntegrationSettings(
         } else if (forbiddenKey in raw) {
             throw new Error(
                 'Segredos e chaves privadas não podem ser gravados no banco de dados. Utilize Wrangler Secrets.'
+            );
+        }
+    }
+    if ('config' in raw && raw.config !== undefined) {
+        const cfg =
+            raw.config && typeof raw.config === 'object' && !Array.isArray(raw.config)
+                ? (raw.config as Record<string, unknown>)
+                : null;
+        if (!cfg || cfg.write_locked === false || cfg.alpha_readonly === false) {
+            throw new Error(
+                'Bloqueio de segurança: write_locked e alpha_readonly não podem ser desativados na fase Alpha.'
             );
         }
     }
@@ -492,9 +545,48 @@ export async function saveMerchantIntegrationSettings(
         dataSourceId: data.data_source_id ?? null,
         gscSiteUrl: data.gsc_site_url ?? null,
         ga4PropertyId: data.ga4_property_id ?? null,
+        lastAttemptAt: data.last_attempt_at ?? null,
         lastSyncAt: data.last_sync_at ?? null,
+        lastCompleteSyncAt: data.last_complete_sync_at ?? null,
+        lastSyncStatus: data.last_sync_status ?? null,
         lastError: data.last_error ?? null,
         writeLocked: ALPHA_WRITE_LOCKED,
+    };
+}
+
+export async function transitionMerchantIssueStatus(
+    client: SupabaseClient,
+    params: {
+        issueId: string;
+        targetStatus: 'open' | 'ignored' | 'resolved';
+        actor: string;
+        reason?: string | null;
+    }
+): Promise<{ updated: boolean; id: string; status: string }> {
+    const cleanId = params.issueId?.trim();
+    if (!cleanId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanId)) {
+        throw new Error('Identificador de diagnóstico inválido.');
+    }
+    if (!['open', 'ignored', 'resolved'].includes(params.targetStatus)) {
+        throw new Error('Status de diagnóstico inválido.');
+    }
+
+    const { data, error } = await client.rpc('admin_transition_merchant_issue_status', {
+        p_issue_id: cleanId,
+        p_target_status: params.targetStatus,
+        p_actor: params.actor.trim() || 'admin_session',
+        p_reason: params.reason ? params.reason.trim().slice(0, 300) : null,
+    });
+
+    if (error) {
+        throw error;
+    }
+
+    const result = (data || {}) as { updated?: boolean; id?: string; status?: string };
+    return {
+        updated: Boolean(result.updated),
+        id: String(result.id || cleanId),
+        status: String(result.status || params.targetStatus),
     };
 }
 

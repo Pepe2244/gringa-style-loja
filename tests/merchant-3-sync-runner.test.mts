@@ -184,7 +184,10 @@ test('two concurrent workers: expired lease is recovered with higher fencing tok
                     {
                         ...baseDeps,
                         fetchProducts: async () => ({
-                            products: [{ offerId: '28' }, { offerId: '35' }],
+                            products: [
+                                { offerId: '28', productStatus: { destinationStatuses: [], itemLevelIssues: [] } },
+                                { offerId: '35', productStatus: { destinationStatuses: [], itemLevelIssues: [] } },
+                            ],
                             pagesFetched: 1,
                             complete: true,
                             truncatedByMaxPages: false,
@@ -391,7 +394,8 @@ test('Alpha.3 executeMerchantReadOnlySync emits granular reconciliation scopes o
         }
     );
 
-    assert.equal(res.status, 'succeeded');
+    assert.equal(res.status, 'partial');
+    assert.ok(res.partialReasons.includes('UNMATCHED_GOOGLE_PRODUCTS'));
     assert.equal(res.reconciliationApplied, true);
     assert.equal(res.reconciliationScopesCount, 1);
     assert.deepEqual(sentScopes, [

@@ -30,6 +30,7 @@ import {
     enqueueAndRunMerchantReadOnlySync,
     getMerchant3AlphaOverview,
     saveMerchantIntegrationSettings,
+    transitionMerchantIssueStatus,
     type SaveIntegrationInput,
 } from '@/lib/merchant-sync-runner';
 import { siteConfig } from '@/lib/site-config';
@@ -1577,6 +1578,23 @@ export async function runMerchant3ReadOnlySyncAction() {
         const result = await enqueueAndRunMerchantReadOnlySync(client, {
             actor: 'admin_session',
             trigger: 'admin_manual',
+        });
+        revalidatePath('/admin', 'layout');
+        return result;
+    });
+}
+
+export async function transitionMerchant3IssueStatusAction(input: {
+    issueId: string;
+    targetStatus: 'open' | 'ignored' | 'resolved';
+    reason?: string;
+}) {
+    return runAdmin(async (client) => {
+        const result = await transitionMerchantIssueStatus(client, {
+            issueId: input.issueId,
+            targetStatus: input.targetStatus,
+            actor: 'admin_session',
+            reason: input.reason ?? null,
         });
         revalidatePath('/admin', 'layout');
         return result;

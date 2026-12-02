@@ -18,6 +18,7 @@ import {
     getMerchant3AlphaOverviewAction,
     runMerchant3ReadOnlySyncAction,
     saveMerchant3IntegrationAction,
+    transitionMerchant3IssueStatusAction,
 } from '@/app/actions/admin-data';
 import type { Merchant3AlphaOverview } from '@/lib/merchant-sync-runner';
 
@@ -93,6 +94,9 @@ export default function Merchant3AlphaPanel() {
     const [enabled, setEnabled] = useState(false);
     const [merchantAccountId, setMerchantAccountId] = useState('');
     const [dataSourceId, setDataSourceId] = useState('');
+    const [issueStatusFilter, setIssueStatusFilter] = useState<'all' | 'open' | 'ignored' | 'resolved'>('all');
+    const [issueSourceFilter, setIssueSourceFilter] = useState<'all' | 'google_merchant_api' | 'local'>('all');
+    const [transitioningIssueId, setTransitioningIssueId] = useState<string | null>(null);
 
     const loadOverview = useCallback(async () => {
         setLoading(true);
@@ -154,12 +158,45 @@ export default function Merchant3AlphaPanel() {
                 return;
             }
             setFeedback({
-                type: res.data.status === 'succeeded' ? 'success' : 'error',
+                type:
+                    res.data.status === 'succeeded' || res.data.status === 'partial'
+                        ? 'success'
+                        : 'error',
                 text: res.data.message,
             });
             await loadOverview();
         } finally {
             setSyncing(false);
+        }
+    };
+
+    const handleTransitionIssue = async (
+        issueId: string,
+        targetStatus: 'open' | 'ignored' | 'resolved'
+    ) => {
+        const reason =
+            targetStatus === 'ignored'
+                ? window.prompt('Motivo para ignorar este diagnóstico (opcional):', '') ?? undefined
+                : undefined;
+        setTransitioningIssueId(issueId);
+        setFeedback(null);
+        try {
+            const res = await transitionMerchant3IssueStatusAction({
+                issueId,
+                targetStatus,
+                reason,
+            });
+            if (!res.success) {
+                setFeedback({ type: 'error', text: res.error || 'Erro ao atualizar status do diagnóstico.' });
+                return;
+            }
+            setFeedback({
+                type: 'success',
+                text: `Diagnóstico atualizado para "${targetStatus}" com registro auditado.`,
+            });
+            await loadOverview();
+        } finally {
+            setTransitioningIssueId(null);
         }
     };
 
@@ -560,16 +597,69 @@ export default function Merchant3AlphaPanel() {
             >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                     <h4 style={{ margin: 0, color: '#FFA500', fontWeight: 700 }}>
-                        Status Oficial Retornado pela Merchant API ({statusSummary.totalSynced} produto(s))
+                        Status Oficial Retornado pela Merchant API ({statusSummary.totalSynced}/{statusSummary.totalLocalProducts} produto(s) verificados)
                     </h4>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                        {statusBadge(
+                            overview.integration.lastSyncStatus === 'partial'
+                                ? 'Última Sync: Parcial'
+                                : overview.integration.lastSyncStatus === 'succeeded'
+                                  ? 'Última Sync: Completa'
+                                  : `Última Sync: ${overview.integration.lastSyncStatus || 'Nunca executada'}`,
+                            overview.integration.lastSyncStatus === 'succeeded'
+                                ? 'ok'
+                                : overview.integration.lastSyncStatus === 'partial'
+                                  ? 'warn'
+                                  : 'neutral'
+                        )}
                         {statusBadge(`Aprovados: ${statusSummary.approved}`, 'ok')}
                         {statusBadge(`Limitados: ${statusSummary.limited}`, 'warn')}
                         {statusBadge(`Pendentes: ${statusSummary.pending}`, 'neutral')}
                         {statusBadge(`Reprovados: ${statusSummary.disapproved}`, 'error')}
-                        {statusBadge(`Issues Abertos: ${statusSummary.openIssues}`, statusSummary.openIssues > 0 ? 'warn' : 'ok')}
+                        {statusBadge(`Não Verificados: ${statusSummary.unverifiedLocalProducts}`, statusSummary.unverifiedLocalProducts > 0 ? 'warn' : 'ok')}
+                        {statusBadge(`Abertos: ${statusSummary.openIssues}`, statusSummary.openIssues > 0 ? 'warn' : 'ok')}
+                        {statusBadge(`Ignorados: ${statusSummary.ignoredIssues}`, 'neutral')}
+                        {statusBadge(`Resolvidos: ${statusSummary.resolvedIssues}`, 'ok')}
+                        {statusSummary.severityAlertsCount > 0 &&
+                            statusBadge(`Alertas Severidade: ${statusSummary.severityAlertsCount}`, 'error')}
                     </div>
                 </div>
+
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', fontSize: '0.78rem', color: '#9ca3af' }}>
+                    <span>
+                        <strong>Última tentativa:</strong>{' '}
+                        {overview.integration.lastAttemptAt
+                            ? new Date(overview.integration.lastAttemptAt).toLocaleString('pt-BR')
+                            : '—'}
+                    </span>
+                    <span>
+                        <strong>Última sync válida:</strong>{' '}
+                        {overview.integration.lastSyncAt
+                            ? new Date(overview.integration.lastSyncAt).toLocaleString('pt-BR')
+                            : '—'}
+                    </span>
+                    <span>
+                        <strong>Última sync completa:</strong>{' '}
+                        {overview.integration.lastCompleteSyncAt
+                            ? new Date(overview.integration.lastCompleteSyncAt).toLocaleString('pt-BR')
+                            : '—'}
+                    </span>
+                </div>
+
+                {statusSummary.unverifiedLocalProducts > 0 && (
+                    <div
+                        style={{
+                            padding: '10px 12px',
+                            background: 'rgba(251, 191, 36, 0.08)',
+                            border: '1px solid rgba(251, 191, 36, 0.25)',
+                            borderRadius: '8px',
+                            fontSize: '0.8rem',
+                            color: '#fde68a',
+                        }}
+                    >
+                        <strong>Atenção:</strong> {statusSummary.unverifiedLocalProducts} produto(s) do catálogo local ainda não possuem status oficial sincronizado pelo Google. Ausência de dados <strong>não</strong> equivale à aprovação no Merchant Center.
+                    </div>
+                )}
 
                 {overview.productStatuses.length === 0 ? (
                     <div style={{ padding: '16px', color: '#9ca3af', fontSize: '0.84rem', textAlign: 'center', background: '#141414', borderRadius: '8px' }}>
@@ -613,34 +703,108 @@ export default function Merchant3AlphaPanel() {
 
                 {overview.issues.length > 0 && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '6px' }}>
-                        <h5 style={{ margin: 0, color: '#e5e7eb', fontSize: '0.88rem' }}>
-                            Problemas Registrados ({overview.issues.length})
-                        </h5>
-                        {overview.issues.slice(0, 20).map((issue) => (
-                            <div
-                                key={issue.id}
-                                style={{
-                                    background: '#141414',
-                                    border: '1px solid #262626',
-                                    borderRadius: '8px',
-                                    padding: '10px 12px',
-                                    fontSize: '0.8rem',
-                                }}
-                            >
-                                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                                    <strong style={{ color: '#f3f4f6' }}>
-                                        [{issue.scope_key}] {issue.title}
-                                    </strong>
-                                    {statusBadge(
-                                        `${issue.severity} / ${issue.status}`,
-                                        issue.severity === 'error' ? 'error' : issue.severity === 'warning' ? 'warn' : 'neutral'
-                                    )}
-                                </div>
-                                {issue.detail && (
-                                    <div style={{ color: '#9ca3af', marginTop: '4px' }}>{issue.detail}</div>
-                                )}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                            <h5 style={{ margin: 0, color: '#e5e7eb', fontSize: '0.88rem' }}>
+                                Diagnósticos Registrados ({overview.issues.length} total · Google: {statusSummary.googleIssues} · Locais: {statusSummary.localIssues})
+                            </h5>
+                            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                <select
+                                    value={issueStatusFilter}
+                                    onChange={(e) => setIssueStatusFilter(e.target.value as typeof issueStatusFilter)}
+                                    style={{ background: '#141414', color: '#e5e7eb', border: '1px solid #333', borderRadius: '6px', padding: '4px 8px', fontSize: '0.78rem' }}
+                                >
+                                    <option value="all">Todos os status</option>
+                                    <option value="open">Abertos ({statusSummary.openIssues})</option>
+                                    <option value="ignored">Ignorados ({statusSummary.ignoredIssues})</option>
+                                    <option value="resolved">Resolvidos ({statusSummary.resolvedIssues})</option>
+                                </select>
+                                <select
+                                    value={issueSourceFilter}
+                                    onChange={(e) => setIssueSourceFilter(e.target.value as typeof issueSourceFilter)}
+                                    style={{ background: '#141414', color: '#e5e7eb', border: '1px solid #333', borderRadius: '6px', padding: '4px 8px', fontSize: '0.78rem' }}
+                                >
+                                    <option value="all">Todas as origens</option>
+                                    <option value="google_merchant_api">Oficiais Google ({statusSummary.googleIssues})</option>
+                                    <option value="local">Locais / Outras ({statusSummary.localIssues})</option>
+                                </select>
                             </div>
-                        ))}
+                        </div>
+                        {overview.issues
+                            .filter((issue) => issueStatusFilter === 'all' || issue.status === issueStatusFilter)
+                            .filter((issue) =>
+                                issueSourceFilter === 'all'
+                                    ? true
+                                    : issueSourceFilter === 'google_merchant_api'
+                                      ? issue.source === 'google_merchant_api'
+                                      : issue.source !== 'google_merchant_api'
+                            )
+                            .slice(0, 30)
+                            .map((issue) => (
+                                <div
+                                    key={issue.id}
+                                    style={{
+                                        background: '#141414',
+                                        border: issue.severity_changed_while_ignored
+                                            ? '1px solid rgba(248, 113, 113, 0.55)'
+                                            : '1px solid #262626',
+                                        borderRadius: '8px',
+                                        padding: '10px 12px',
+                                        fontSize: '0.8rem',
+                                    }}
+                                >
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                                        <strong style={{ color: '#f3f4f6' }}>
+                                            [{issue.scope_key}{issue.reporting_context ? ` · ${issue.reporting_context}` : ''}] {issue.title}
+                                        </strong>
+                                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                                            {statusBadge(
+                                                issue.source === 'google_merchant_api' ? 'Google Oficial' : issue.source,
+                                                issue.source === 'google_merchant_api' ? 'ok' : 'neutral'
+                                            )}
+                                            {statusBadge(
+                                                `${issue.severity} / ${issue.status}`,
+                                                issue.severity === 'error' ? 'error' : issue.severity === 'warning' ? 'warn' : 'neutral'
+                                            )}
+                                            {issue.status === 'open' && (
+                                                <button
+                                                    type="button"
+                                                    disabled={transitioningIssueId === issue.id}
+                                                    onClick={() => void handleTransitionIssue(issue.id, 'ignored')}
+                                                    style={{ padding: '3px 8px', borderRadius: '6px', border: '1px solid #444', background: '#222', color: '#e5e7eb', fontSize: '0.73rem', cursor: 'pointer' }}
+                                                >
+                                                    Ignorar
+                                                </button>
+                                            )}
+                                            {(issue.status === 'ignored' || issue.status === 'resolved') && (
+                                                <button
+                                                    type="button"
+                                                    disabled={transitioningIssueId === issue.id}
+                                                    onClick={() => void handleTransitionIssue(issue.id, 'open')}
+                                                    style={{ padding: '3px 8px', borderRadius: '6px', border: '1px solid #FFA500', background: '#222', color: '#FFA500', fontSize: '0.73rem', cursor: 'pointer' }}
+                                                >
+                                                    Reabrir
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
+                                    {issue.severity_changed_while_ignored && (
+                                        <div style={{ color: '#fca5a5', marginTop: '4px', fontSize: '0.76rem' }}>
+                                            Alerta administrativo: severidade alterada enquanto ignorado ({issue.previous_severity || '?'} → {issue.severity}).
+                                        </div>
+                                    )}
+                                    {issue.ignore_reason && issue.status === 'ignored' && (
+                                        <div style={{ color: '#9ca3af', marginTop: '4px', fontSize: '0.75rem' }}>
+                                            Motivo ignorado: {issue.ignore_reason}
+                                        </div>
+                                    )}
+                                    {issue.detail && (
+                                        <div style={{ color: '#9ca3af', marginTop: '4px' }}>{issue.detail}</div>
+                                    )}
+                                    <div style={{ color: '#6b7280', marginTop: '4px', fontSize: '0.72rem' }}>
+                                        Última verificação: {new Date(issue.last_seen_at).toLocaleString('pt-BR')}
+                                    </div>
+                                </div>
+                            ))}
                     </div>
                 )}
             </div>
@@ -670,7 +834,11 @@ export default function Merchant3AlphaPanel() {
                                         <strong style={{ color: '#f3f4f6' }}>{job.job_type}</strong>
                                         {statusBadge(
                                             job.status,
-                                            job.status === 'succeeded' ? 'ok' : job.status === 'running' ? 'warn' : 'error'
+                                            job.status === 'succeeded'
+                                                ? 'ok'
+                                                : job.status === 'running' || job.status === 'partial'
+                                                  ? 'warn'
+                                                  : 'error'
                                         )}
                                     </div>
                                     <div style={{ color: '#9ca3af', marginTop: '3px' }}>

@@ -96,8 +96,11 @@ export function maskClientEmail(email: string): string {
 export function redactSensitiveText(message: string): string {
     return message
         .replace(/-----BEGIN [A-Z ]+-----[\s\S]*?-----END [A-Z ]+-----/g, '[PRIVATE_KEY_REDACTED]')
+        .replace(/eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[JWT_REDACTED]')
+        .replace(/sb_secret_[A-Za-z0-9_-]+/g, '[SB_SECRET_REDACTED]')
         .replace(/ya29\.[A-Za-z0-9\-_]+/g, '[OAUTH_TOKEN_REDACTED]')
-        .replace(/Bearer\s+[A-Za-z0-9\-_.~+/]+=*/gi, 'Bearer [REDACTED]');
+        .replace(/Bearer\s+[A-Za-z0-9\-_.~+/]+=*/gi, 'Bearer [REDACTED]')
+        .replace(/("(?:private_key|client_secret|access_token|refresh_token|password|secret)"\s*:\s*")[^"]*"/gi, '$1[REDACTED]"');
 }
 
 export function parseGoogleServiceAccountFromEnv(

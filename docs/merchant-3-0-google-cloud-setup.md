@@ -87,6 +87,7 @@ npx wrangler secret put CRON_SECRET
 1. Faça backup do Supabase e aplique em ordem:
    - `supabase/migrations/20261201000000_merchant_2_1_logistics_and_policies.sql`
    - `supabase/migrations/20261205000000_merchant_3_0_alpha_core.sql`
+   - `supabase/migrations/20261206000000_merchant_3_0_alpha4_stability.sql`
 2. Defina `MERCHANT_3_ALPHA_ENABLED=true` apenas após validar o deploy com a flag desligada.
 3. Acesse `/admin → Diagnóstico Merchant → Merchant 3.0 Alpha`.
 4. Confirme que **Prontidão de Credenciais** exibe `Configurado` para `Google Service Account` e `CRON_SECRET`.

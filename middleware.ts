@@ -37,6 +37,7 @@ const RATE_LIMITS: Record<string, { maxRequests: number; windowMs: number }> = {
     '/api/push/subscribe': { maxRequests: 10, windowMs: 10 * 60 * 1000 },
     '/api/shipping': { maxRequests: 30, windowMs: 60 * 1000 },
     '/api/indexnow': { maxRequests: 10, windowMs: 15 * 60 * 1000 },
+    '/api/cron/merchant-sync': { maxRequests: 10, windowMs: 15 * 60 * 1000 },
     'default': { maxRequests: 1000, windowMs: 60 * 60 * 1000 }
 };
 
