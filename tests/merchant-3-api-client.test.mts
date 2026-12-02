@@ -304,8 +304,32 @@ test('Hardening 1.1: mapGoogleProductToStatusAndIssues processa TODOS os context
         ['FREE_LISTINGS', 'LOCAL_INVENTORY_ADS', 'SHOPPING_ADS']
     );
 
-    // 2. destinationStatuses presente sem itemLevelIssues nao pode presumir completude nem liberar reconciliacao
-    const missingIssuesArray = mapGoogleProductToStatusAndIssues(
+    // 2. Semantica ProtoJSON (Alpha.4.1):
+    // 2a. Resposta integral com itemLevelIssues omitido normaliza para [] e libera somente os contextos observados
+    const omittedProtoJson = mapGoogleProductToStatusAndIssues(
+        {
+            offerId: '28',
+            productStatus: {
+                destinationStatuses: [
+                    { reportingContext: 'FREE_LOCAL_LISTINGS', approvedCountries: ['BR'] },
+                    { reportingContext: 'FREE_LISTINGS', approvedCountries: ['BR'] },
+                ],
+            },
+        },
+        localProducts,
+        '5342198765'
+    );
+
+    assert.equal(omittedProtoJson.hasProductStatus, true);
+    assert.equal(omittedProtoJson.hasCompleteItemLevelIssues, true);
+    assert.equal(omittedProtoJson.itemLevelIssuesState, 'omitted_protojson');
+    assert.deepEqual(
+        omittedProtoJson.reconcilableReportingContexts.sort(),
+        ['FREE_LISTINGS', 'FREE_LOCAL_LISTINGS']
+    );
+
+    // 2b. Se resposta for marcada como projetada (field mask) ou tiver productStatus ausente/malformado, NAO presume completude
+    const projectedOmission = mapGoogleProductToStatusAndIssues(
         {
             offerId: '28',
             productStatus: {
@@ -316,12 +340,14 @@ test('Hardening 1.1: mapGoogleProductToStatusAndIssues processa TODOS os context
             },
         },
         localProducts,
-        '5342198765'
+        '5342198765',
+        { responseProjected: true }
     );
 
-    assert.equal(missingIssuesArray.hasProductStatus, true);
-    assert.equal(missingIssuesArray.hasCompleteItemLevelIssues, false);
-    assert.deepEqual(missingIssuesArray.reconcilableReportingContexts, []);
+    assert.equal(projectedOmission.hasProductStatus, true);
+    assert.equal(projectedOmission.hasCompleteItemLevelIssues, false);
+    assert.equal(projectedOmission.itemLevelIssuesState, 'projected_untrusted');
+    assert.deepEqual(projectedOmission.reconcilableReportingContexts, []);
 
     // 3. Disapproved sem issue correspondente nem pending nao liberam reconciliacao destrutiva
     const inconsistentDisapproved = mapGoogleProductToStatusAndIssues(

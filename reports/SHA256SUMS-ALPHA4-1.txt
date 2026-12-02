@@ -1,0 +1,7 @@
+﻿d97b85262496d10ce863334fc6b11514280070b6cfd81140f252f588aded1785  lib/merchant-api-client.ts
+278419d2cb69fd78e115443e89dcd21604438f9e0fb06ed8719f1537e811815a  lib/merchant-sync-executor.ts
+51da2f3fa73ff18b15693dd70b3871eb6e94135ab9037a88886cae666d4d2098  components/admin/Merchant3AlphaPanel.tsx
+92f131803f381c43d2f09ddf2a12d8195c15bfe81087d88aa560b8af33a4f025  tests/merchant-3-api-client.test.mts
+0a6f33eea8b1d4bfdb72305fc58b5536cfd5bd9089cf02f531aa249678293003  tests/merchant-3-sync-runner.test.mts
+47494e2a232fc1e85e0fe4c1e0e0152eb4443ed3d9776c847cfa69b4003c9758  tests/merchant-3-alpha4-1-protojson.test.mts
+9c8d5f6ebb347651678828d8f722ef9b88b1cc91085996681e30ad9f38eef8c0  docs/qa/merchant-3-alpha4-1-report.md

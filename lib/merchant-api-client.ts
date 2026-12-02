@@ -248,6 +248,61 @@ export interface LocalCatalogProductRef {
     item_group_id?: string | null;
 }
 
+export type ProductStatusFieldState = 'valid' | 'missing' | 'invalid';
+
+export type ItemLevelIssuesFieldState =
+    | 'present_non_empty'
+    | 'present_empty'
+    | 'omitted_protojson'
+    | 'projected_untrusted'
+    | 'invalid_type'
+    | 'invalid_elements'
+    | 'missing_product_status';
+
+export type DestinationStatusesFieldState =
+    | 'present'
+    | 'present_empty'
+    | 'omitted'
+    | 'invalid_type'
+    | 'invalid_elements'
+    | 'missing_product_status';
+
+export interface MerchantProductStatusNormalizationOptions {
+    responseProjected?: boolean;
+}
+
+export interface NormalizedProductStatusQuality {
+    productStatusState: ProductStatusFieldState;
+    destinationStatusesState: DestinationStatusesFieldState;
+    itemLevelIssuesState: ItemLevelIssuesFieldState;
+    hasProductStatus: boolean;
+    hasValidDestinationStatuses: boolean;
+    hasCompleteItemLevelIssues: boolean;
+    isCompleteObservation: boolean;
+    responseProjected: boolean;
+    malformedDestinationElementsCount: number;
+    malformedIssueElementsCount: number;
+    destinations: GoogleMerchantDestinationStatus[];
+    issues: GoogleMerchantItemIssue[];
+}
+
+export interface DestinationContextSummaryEntry {
+    reportingContext: string;
+    approvedCountries: string[];
+    pendingCountries: string[];
+    disapprovedCountries: string[];
+    status: NormalizedApprovalStatus;
+}
+
+export interface NormalizedDestinationStatusesSummary {
+    observedContexts: string[];
+    approvedCountriesByContext: Record<string, string[]>;
+    pendingCountriesByContext: Record<string, string[]>;
+    disapprovedCountriesByContext: Record<string, string[]>;
+    hasShoppingAdsObserved: boolean;
+    byContext: DestinationContextSummaryEntry[];
+}
+
 export type NormalizedApprovalStatus = 'approved' | 'disapproved' | 'pending' | 'limited' | 'unknown';
 
 export interface NormalizedMerchantProductStatusRow {
@@ -284,6 +339,33 @@ function sanitizeAccountId(accountId: string): string {
     return cleaned;
 }
 
+const FIELD_PROJECTION_QUERY_PARAMS = new Set([
+    'fields',
+    '$fields',
+    'readmask',
+    'fieldmask',
+    'updatemask',
+    'mask',
+]);
+
+/**
+ * Detecta parâmetros de projeção / field mask que podem omitir campos reais da resposta da API.
+ */
+export function hasMerchantApiFieldProjection(rawPathOrUrl: string): boolean {
+    if (typeof rawPathOrUrl !== 'string' || !rawPathOrUrl.trim()) return false;
+    try {
+        const parsed = new URL(rawPathOrUrl, MERCHANT_API_BASE_URL);
+        for (const key of parsed.searchParams.keys()) {
+            if (FIELD_PROJECTION_QUERY_PARAMS.has(key.trim().toLowerCase())) {
+                return true;
+            }
+        }
+        return false;
+    } catch {
+        return false;
+    }
+}
+
 export function validateMerchantApiRequestTarget(
     policy: MerchantApiOperationPolicy,
     rawPath: string
@@ -309,6 +391,12 @@ export function validateMerchantApiRequestTarget(
     if (parsed.origin !== MERCHANT_API_ORIGIN || !policy.pathPattern.test(parsed.pathname)) {
         throw new MerchantApiSecurityError(
             `Endpoint fora da allowlist para operação ${policy.id}: ${parsed.pathname}`
+        );
+    }
+
+    if ((policy.id === 'list_products' || policy.id === 'get_product') && hasMerchantApiFieldProjection(parsed.toString())) {
+        throw new MerchantApiSecurityError(
+            `Parâmetro de projeção/field mask não permitido em ${policy.id} para garantir integridade ProtoJSON.`
         );
     }
 
@@ -467,6 +555,7 @@ export async function fetchMerchantAccountProducts(params: {
     pagesFetched: number;
     complete: boolean;
     truncatedByMaxPages: boolean;
+    responseProjected: boolean;
 }> {
     const account = sanitizeAccountId(params.accountId);
     const syncMode = params.syncMode ?? 'xml_primary_api_readonly';
@@ -528,7 +617,7 @@ export async function fetchMerchantAccountProducts(params: {
         }
     }
 
-    return { products, pagesFetched, complete, truncatedByMaxPages };
+    return { products, pagesFetched, complete, truncatedByMaxPages, responseProjected: false };
 }
 
 export async function listMerchantDataSources(params: {
@@ -648,6 +737,311 @@ export function resolveOfferIdToLocalProductId(
     return null;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasOwnField(obj: Record<string, unknown>, key: string): boolean {
+    return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+    return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isOptionalString(value: unknown): value is string | undefined {
+    return value === undefined || typeof value === 'string';
+}
+
+function isOptionalStringArray(value: unknown): value is string[] | undefined {
+    return value === undefined || (Array.isArray(value) && value.every((item) => isNonEmptyString(item)));
+}
+
+function sanitizeCountryList(value: unknown): string[] {
+    if (!Array.isArray(value)) return [];
+    const seen = new Set<string>();
+    for (const entry of value) {
+        if (isNonEmptyString(entry)) {
+            seen.add(entry.trim().toUpperCase());
+        }
+    }
+    return Array.from(seen).sort();
+}
+
+function isValidDestinationStatusEntry(entry: unknown): entry is GoogleMerchantDestinationStatus {
+    if (!isPlainObject(entry)) return false;
+    if (!isNonEmptyString(entry.reportingContext)) return false;
+    if (!isOptionalStringArray(entry.approvedCountries)) return false;
+    if (!isOptionalStringArray(entry.pendingCountries)) return false;
+    if (!isOptionalStringArray(entry.disapprovedCountries)) return false;
+    return true;
+}
+
+function isValidItemLevelIssueEntry(entry: unknown): entry is GoogleMerchantItemIssue {
+    if (!isPlainObject(entry)) return false;
+
+    if (
+        !isOptionalString(entry.code) ||
+        !isOptionalString(entry.attribute) ||
+        !isOptionalString(entry.reportingContext) ||
+        !isOptionalString(entry.description) ||
+        !isOptionalString(entry.detail) ||
+        !isOptionalString(entry.resolution) ||
+        !isOptionalString(entry.documentation)
+    ) {
+        return false;
+    }
+
+    if (!isOptionalStringArray(entry.applicableCountries)) {
+        return false;
+    }
+
+    let hasTypeSignal = false;
+    if (entry.type !== undefined) {
+        if (!isPlainObject(entry.type)) return false;
+        if (
+            !isOptionalString(entry.type.code) ||
+            !isOptionalString(entry.type.canonicalAttribute) ||
+            !isOptionalString(entry.type.reportingContext)
+        ) {
+            return false;
+        }
+        hasTypeSignal =
+            isNonEmptyString(entry.type.code) ||
+            isNonEmptyString(entry.type.canonicalAttribute) ||
+            isNonEmptyString(entry.type.reportingContext);
+    }
+
+    let hasSeveritySignal = false;
+    if (entry.severity !== undefined) {
+        if (typeof entry.severity === 'string') {
+            if (!isNonEmptyString(entry.severity)) return false;
+            hasSeveritySignal = true;
+        } else if (isPlainObject(entry.severity)) {
+            if (!isOptionalString(entry.severity.aggregatedSeverity)) return false;
+            if (isNonEmptyString(entry.severity.aggregatedSeverity)) {
+                hasSeveritySignal = true;
+            }
+            if (entry.severity.severityPerReportingContext !== undefined) {
+                if (!Array.isArray(entry.severity.severityPerReportingContext)) return false;
+                for (const perCtx of entry.severity.severityPerReportingContext) {
+                    if (!isPlainObject(perCtx)) return false;
+                    if (!isOptionalString(perCtx.reportingContext) || !isOptionalString(perCtx.severity)) {
+                        return false;
+                    }
+                    if (!isOptionalStringArray(perCtx.disapprovedCountries) || !isOptionalStringArray(perCtx.demotedCountries)) {
+                        return false;
+                    }
+                    if (
+                        isNonEmptyString(perCtx.reportingContext) ||
+                        isNonEmptyString(perCtx.severity) ||
+                        (Array.isArray(perCtx.disapprovedCountries) && perCtx.disapprovedCountries.length > 0) ||
+                        (Array.isArray(perCtx.demotedCountries) && perCtx.demotedCountries.length > 0)
+                    ) {
+                        hasSeveritySignal = true;
+                    }
+                }
+            }
+        } else {
+            return false;
+        }
+    }
+
+    return (
+        isNonEmptyString(entry.code) ||
+        isNonEmptyString(entry.description) ||
+        isNonEmptyString(entry.detail) ||
+        isNonEmptyString(entry.attribute) ||
+        isNonEmptyString(entry.reportingContext) ||
+        hasTypeSignal ||
+        hasSeveritySignal
+    );
+}
+
+/**
+ * Normaliza productStatus no limite de entrada respeitando semântica ProtoJSON v1:
+ * omite itemLevelIssues somente como [] legítimo quando productStatus é válido e a resposta não foi projetada.
+ */
+export function normalizeGoogleProductStatus(
+    rawProductStatus: unknown,
+    options?: MerchantProductStatusNormalizationOptions
+): NormalizedProductStatusQuality {
+    const responseProjected = options?.responseProjected === true;
+
+    if (rawProductStatus === undefined || !isPlainObject(rawProductStatus)) {
+        return {
+            productStatusState: rawProductStatus === undefined ? 'missing' : 'invalid',
+            destinationStatusesState: 'missing_product_status',
+            itemLevelIssuesState: 'missing_product_status',
+            hasProductStatus: false,
+            hasValidDestinationStatuses: false,
+            hasCompleteItemLevelIssues: false,
+            isCompleteObservation: false,
+            responseProjected,
+            malformedDestinationElementsCount: 0,
+            malformedIssueElementsCount: 0,
+            destinations: [],
+            issues: [],
+        };
+    }
+
+    let destinationStatusesState: DestinationStatusesFieldState;
+    let hasValidDestinationStatuses = false;
+    let malformedDestinationElementsCount = 0;
+    const destinations: GoogleMerchantDestinationStatus[] = [];
+
+    if (!hasOwnField(rawProductStatus, 'destinationStatuses') || rawProductStatus.destinationStatuses === undefined) {
+        destinationStatusesState = 'omitted';
+        hasValidDestinationStatuses = false;
+    } else if (!Array.isArray(rawProductStatus.destinationStatuses)) {
+        destinationStatusesState = 'invalid_type';
+        hasValidDestinationStatuses = false;
+    } else if (rawProductStatus.destinationStatuses.length === 0) {
+        destinationStatusesState = 'present_empty';
+        hasValidDestinationStatuses = true;
+    } else {
+        for (const entry of rawProductStatus.destinationStatuses) {
+            if (isValidDestinationStatusEntry(entry)) {
+                destinations.push(entry);
+            } else {
+                malformedDestinationElementsCount += 1;
+            }
+        }
+        if (malformedDestinationElementsCount > 0) {
+            destinationStatusesState = 'invalid_elements';
+            hasValidDestinationStatuses = false;
+        } else {
+            destinationStatusesState = 'present';
+            hasValidDestinationStatuses = true;
+        }
+    }
+
+    let itemLevelIssuesState: ItemLevelIssuesFieldState;
+    let hasCompleteItemLevelIssues = false;
+    let malformedIssueElementsCount = 0;
+    const issues: GoogleMerchantItemIssue[] = [];
+
+    if (!hasOwnField(rawProductStatus, 'itemLevelIssues') || rawProductStatus.itemLevelIssues === undefined) {
+        if (responseProjected) {
+            itemLevelIssuesState = 'projected_untrusted';
+            hasCompleteItemLevelIssues = false;
+        } else {
+            itemLevelIssuesState = 'omitted_protojson';
+            hasCompleteItemLevelIssues = true;
+        }
+    } else if (!Array.isArray(rawProductStatus.itemLevelIssues)) {
+        itemLevelIssuesState = 'invalid_type';
+        hasCompleteItemLevelIssues = false;
+    } else if (rawProductStatus.itemLevelIssues.length === 0) {
+        itemLevelIssuesState = 'present_empty';
+        hasCompleteItemLevelIssues = true;
+    } else {
+        for (const entry of rawProductStatus.itemLevelIssues) {
+            if (isValidItemLevelIssueEntry(entry)) {
+                issues.push(entry);
+            } else {
+                malformedIssueElementsCount += 1;
+            }
+        }
+        if (malformedIssueElementsCount > 0) {
+            itemLevelIssuesState = 'invalid_elements';
+            hasCompleteItemLevelIssues = false;
+        } else {
+            itemLevelIssuesState = 'present_non_empty';
+            hasCompleteItemLevelIssues = true;
+        }
+    }
+
+    return {
+        productStatusState: 'valid',
+        destinationStatusesState,
+        itemLevelIssuesState,
+        hasProductStatus: true,
+        hasValidDestinationStatuses,
+        hasCompleteItemLevelIssues,
+        isCompleteObservation: hasValidDestinationStatuses && hasCompleteItemLevelIssues,
+        responseProjected,
+        malformedDestinationElementsCount,
+        malformedIssueElementsCount,
+        destinations,
+        issues,
+    };
+}
+
+/**
+ * Resume contextos observados e países aprovados/pendentes/reprovados sem presumir destinos ausentes.
+ */
+export function summarizeDestinationStatuses(
+    destinations: readonly GoogleMerchantDestinationStatus[]
+): NormalizedDestinationStatusesSummary {
+    const contextMap = new Map<
+        string,
+        {
+            approved: Set<string>;
+            pending: Set<string>;
+            disapproved: Set<string>;
+        }
+    >();
+
+    for (const dest of destinations) {
+        const ctx = typeof dest?.reportingContext === 'string' ? dest.reportingContext.trim() : '';
+        if (!ctx) continue;
+        let bucket = contextMap.get(ctx);
+        if (!bucket) {
+            bucket = {
+                approved: new Set<string>(),
+                pending: new Set<string>(),
+                disapproved: new Set<string>(),
+            };
+            contextMap.set(ctx, bucket);
+        }
+        for (const c of sanitizeCountryList(dest.approvedCountries)) bucket.approved.add(c);
+        for (const c of sanitizeCountryList(dest.pendingCountries)) bucket.pending.add(c);
+        for (const c of sanitizeCountryList(dest.disapprovedCountries)) bucket.disapproved.add(c);
+    }
+
+    const observedContexts = Array.from(contextMap.keys()).sort();
+    const approvedCountriesByContext: Record<string, string[]> = {};
+    const pendingCountriesByContext: Record<string, string[]> = {};
+    const disapprovedCountriesByContext: Record<string, string[]> = {};
+    const byContext: DestinationContextSummaryEntry[] = [];
+
+    for (const ctx of observedContexts) {
+        const bucket = contextMap.get(ctx)!;
+        const approvedCountries = Array.from(bucket.approved).sort();
+        const pendingCountries = Array.from(bucket.pending).sort();
+        const disapprovedCountries = Array.from(bucket.disapproved).sort();
+
+        if (approvedCountries.length > 0) approvedCountriesByContext[ctx] = approvedCountries;
+        if (pendingCountries.length > 0) pendingCountriesByContext[ctx] = pendingCountries;
+        if (disapprovedCountries.length > 0) disapprovedCountriesByContext[ctx] = disapprovedCountries;
+
+        let status: NormalizedApprovalStatus = 'unknown';
+        if (disapprovedCountries.length > 0 && approvedCountries.length > 0) status = 'limited';
+        else if (disapprovedCountries.length > 0) status = 'disapproved';
+        else if (approvedCountries.length > 0 && pendingCountries.length > 0) status = 'limited';
+        else if (approvedCountries.length > 0) status = 'approved';
+        else if (pendingCountries.length > 0) status = 'pending';
+
+        byContext.push({
+            reportingContext: ctx,
+            approvedCountries,
+            pendingCountries,
+            disapprovedCountries,
+            status,
+        });
+    }
+
+    return {
+        observedContexts,
+        approvedCountriesByContext,
+        pendingCountriesByContext,
+        disapprovedCountriesByContext,
+        hasShoppingAdsObserved: observedContexts.includes('SHOPPING_ADS'),
+        byContext,
+    };
+}
+
 function classifyApprovalStatus(
     destinations: GoogleMerchantDestinationStatus[],
     issues: GoogleMerchantItemIssue[]
@@ -670,12 +1064,13 @@ function classifyApprovalStatus(
 
     if (hasDisapproved && hasApproved) return 'limited';
     if (hasDisapproved) return 'disapproved';
+    if (hasApproved && hasPending) return 'limited';
     if (hasApproved) return 'approved';
     if (hasPending) return 'pending';
-    if (issues.some((issue) => JSON.stringify(issue).toUpperCase().includes('DISAPPROVED'))) {
+    if (issues.some((issue) => classifyIssueSeverity(issue) === 'error')) {
         return 'disapproved';
     }
-    return destinations.length > 0 ? 'pending' : 'unknown';
+    return 'unknown';
 }
 
 function classifyIssueSeverity(issue: GoogleMerchantItemIssue): 'error' | 'warning' | 'info' {
@@ -765,31 +1160,41 @@ function extractIssueReportingContexts(
 export function mapGoogleProductToStatusAndIssues(
     googleProduct: GoogleMerchantProductRecord,
     localProducts: readonly LocalCatalogProductRef[],
-    accountId = ''
+    accountId = '',
+    options?: MerchantProductStatusNormalizationOptions
 ): {
     statusRow: NormalizedMerchantProductStatusRow | null;
     issues: NormalizedMerchantIssueRow[];
     matchedLocalId: number | null;
     hasProductStatus: boolean;
+    hasValidDestinationStatuses: boolean;
     hasCompleteItemLevelIssues: boolean;
+    isCompleteObservation: boolean;
+    productStatusState: ProductStatusFieldState;
+    destinationStatusesState: DestinationStatusesFieldState;
+    itemLevelIssuesState: ItemLevelIssuesFieldState;
+    destinationSummary: NormalizedDestinationStatusesSummary;
     observedReportingContexts: string[];
     reconcilableReportingContexts: string[];
 } {
     const offerId = (googleProduct.offerId || '').trim();
     const cleanAccountId = accountId.trim().replace(/^accounts\//, '');
     const matchedLocalId = resolveOfferIdToLocalProductId(offerId, localProducts);
-    const hasDestinationStatuses = Array.isArray(googleProduct.productStatus?.destinationStatuses);
-    const destinations = hasDestinationStatuses
-        ? googleProduct.productStatus!.destinationStatuses!
-        : [];
-    const hasProductStatus = Boolean(googleProduct.productStatus && hasDestinationStatuses);
-    const hasCompleteItemLevelIssues = Boolean(
-        hasProductStatus && Array.isArray(googleProduct.productStatus?.itemLevelIssues)
-    );
-    const rawIssues = hasCompleteItemLevelIssues
-        ? googleProduct.productStatus!.itemLevelIssues!
-        : [];
 
+    const normalizedStatus = normalizeGoogleProductStatus(googleProduct.productStatus, options);
+    const {
+        hasProductStatus,
+        hasValidDestinationStatuses,
+        hasCompleteItemLevelIssues,
+        isCompleteObservation,
+        productStatusState,
+        destinationStatusesState,
+        itemLevelIssuesState,
+        destinations,
+        issues: rawIssues,
+    } = normalizedStatus;
+
+    const destinationSummary = summarizeDestinationStatuses(destinations);
     const approvalStatus = classifyApprovalStatus(destinations, rawIssues);
     const scopeKey = buildIssueScopeKey(matchedLocalId);
 
@@ -834,9 +1239,8 @@ export function mapGoogleProductToStatusAndIssues(
     });
 
     const observedContextSet = new Set<string>();
-    for (const dest of destinations) {
-        const ctx = typeof dest?.reportingContext === 'string' ? dest.reportingContext.trim() : '';
-        if (ctx && ctx.toUpperCase() !== 'GENERAL') {
+    for (const ctx of destinationSummary.observedContexts) {
+        if (ctx.toUpperCase() !== 'GENERAL') {
             observedContextSet.add(ctx);
         }
     }
@@ -849,7 +1253,7 @@ export function mapGoogleProductToStatusAndIssues(
     const observedReportingContexts = Array.from(observedContextSet);
 
     const reconcilableSet = new Set<string>();
-    if (hasProductStatus && hasCompleteItemLevelIssues) {
+    if (isCompleteObservation && hasProductStatus && hasValidDestinationStatuses && hasCompleteItemLevelIssues) {
         for (const dest of destinations) {
             const ctx = typeof dest?.reportingContext === 'string' ? dest.reportingContext.trim() : '';
             if (!ctx || ctx.toUpperCase() === 'GENERAL') continue;
@@ -858,7 +1262,7 @@ export function mapGoogleProductToStatusAndIssues(
             const pending = Array.isArray(dest.pendingCountries) ? dest.pendingCountries.length : 0;
             const disapproved = Array.isArray(dest.disapprovedCountries) ? dest.disapprovedCountries.length : 0;
 
-            // Contexto apenas pendente sem confirmacao nao permite encerrar issues antigos.
+            // Contexto apenas pendente ou sem confirmação de país não permite encerrar issues antigos.
             if (pending > 0 && approved === 0 && disapproved === 0) {
                 continue;
             }
@@ -887,7 +1291,13 @@ export function mapGoogleProductToStatusAndIssues(
             issues: normalizedIssues,
             matchedLocalId: null,
             hasProductStatus,
+            hasValidDestinationStatuses,
             hasCompleteItemLevelIssues,
+            isCompleteObservation,
+            productStatusState,
+            destinationStatusesState,
+            itemLevelIssuesState,
+            destinationSummary,
             observedReportingContexts,
             reconcilableReportingContexts: [],
         };
@@ -896,7 +1306,13 @@ export function mapGoogleProductToStatusAndIssues(
     return {
         matchedLocalId,
         hasProductStatus,
+        hasValidDestinationStatuses,
         hasCompleteItemLevelIssues,
+        isCompleteObservation,
+        productStatusState,
+        destinationStatusesState,
+        itemLevelIssuesState,
+        destinationSummary,
         observedReportingContexts,
         reconcilableReportingContexts,
         statusRow: {
@@ -914,6 +1330,13 @@ export function mapGoogleProductToStatusAndIssues(
                 creationDate: googleProduct.productStatus?.creationDate || null,
                 lastUpdateDate: googleProduct.productStatus?.lastUpdateDate || null,
                 googleExpirationDate: googleProduct.productStatus?.googleExpirationDate || null,
+                observedContexts: destinationSummary.observedContexts,
+                approvedCountriesByContext: destinationSummary.approvedCountriesByContext,
+                pendingCountriesByContext: destinationSummary.pendingCountriesByContext,
+                disapprovedCountriesByContext: destinationSummary.disapprovedCountriesByContext,
+                destinationStatusesState,
+                itemLevelIssuesState,
+                responseProjected: normalizedStatus.responseProjected,
             },
         },
         issues: normalizedIssues,

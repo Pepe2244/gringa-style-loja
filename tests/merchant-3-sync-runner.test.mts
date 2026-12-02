@@ -407,17 +407,69 @@ test('Alpha.3 executeMerchantReadOnlySync emits granular reconciliation scopes o
         },
     ]);
 
-    // Resposta sem itemLevelIssues NAO pode emitir escopos de reconciliacao (nao presume completude)
-    let sentWithoutIssuesArray: unknown[] = ['sentinel'];
+    // Resposta completa nao-projetada com itemLevelIssues omitido (ProtoJSON) libera reconciliacao SOMENTE para os contextos observados
+    let sentProtoJsonScopes: unknown[] = [];
+    const protoJsonAdapter = createBaseAdapter({
+        async commitSyncResult(params) {
+            sentProtoJsonScopes = params.p_reconciliation_scopes;
+            return { data: { committed: true, issues_resolved: 0, fencing_token: 1 }, error: null };
+        },
+    });
+    const protoJsonRes = await executeMerchantReadOnlySync(
+        protoJsonAdapter,
+        { actor: 'admin', trigger: 'admin_manual', leaseOwner: 'worker-protojson-omitted' },
+        {
+            ...baseDeps,
+            fetchProducts: async () => ({
+                products: [
+                    {
+                        offerId: '28',
+                        productStatus: {
+                            destinationStatuses: [{ reportingContext: 'FREE_LISTINGS', approvedCountries: ['BR'] }],
+                        },
+                    },
+                    {
+                        offerId: '35',
+                        productStatus: {
+                            destinationStatuses: [{ reportingContext: 'FREE_LISTINGS', approvedCountries: ['BR'] }],
+                        },
+                    },
+                ],
+                pagesFetched: 1,
+                complete: true,
+                truncatedByMaxPages: false,
+                responseProjected: false,
+            }),
+        }
+    );
+    assert.equal(protoJsonRes.status, 'succeeded');
+    assert.equal(protoJsonRes.reconciliationApplied, true);
+    assert.deepEqual(sentProtoJsonScopes, [
+        {
+            account_id: '5342198765',
+            scope_key: '28',
+            produto_id: 28,
+            reporting_context: 'FREE_LISTINGS',
+        },
+        {
+            account_id: '5342198765',
+            scope_key: '35',
+            produto_id: 35,
+            reporting_context: 'FREE_LISTINGS',
+        },
+    ]);
+
+    // Resposta projetada ou sem productStatus NAO pode emitir escopos de reconciliacao (conservadorismo preservado)
+    let sentProjectedScopes: unknown[] = ['sentinel'];
     const incompleteAdapter = createBaseAdapter({
         async commitSyncResult(params) {
-            sentWithoutIssuesArray = params.p_reconciliation_scopes;
+            sentProjectedScopes = params.p_reconciliation_scopes;
             return { data: { committed: true, issues_resolved: 0, fencing_token: 1 }, error: null };
         },
     });
     const incompleteRes = await executeMerchantReadOnlySync(
         incompleteAdapter,
-        { actor: 'admin', trigger: 'admin_manual', leaseOwner: 'worker-no-issues-arr' },
+        { actor: 'admin', trigger: 'admin_manual', leaseOwner: 'worker-projected-no-issues' },
         {
             ...baseDeps,
             fetchProducts: async () => ({
@@ -432,9 +484,11 @@ test('Alpha.3 executeMerchantReadOnlySync emits granular reconciliation scopes o
                 pagesFetched: 1,
                 complete: true,
                 truncatedByMaxPages: false,
+                responseProjected: true,
             }),
         }
     );
+    assert.equal(incompleteRes.status, 'partial');
     assert.equal(incompleteRes.reconciliationApplied, false);
-    assert.deepEqual(sentWithoutIssuesArray, []);
+    assert.deepEqual(sentProjectedScopes, []);
 });

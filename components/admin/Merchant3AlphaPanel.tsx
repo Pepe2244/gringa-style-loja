@@ -84,6 +84,56 @@ function readinessTone(status: 'ready' | 'warning' | 'blocked'): 'ok' | 'warn' |
     return 'error';
 }
 
+interface ParsedObservedDestination {
+    reportingContext: string;
+    approvedCountries: string[];
+    pendingCountries: string[];
+    disapprovedCountries: string[];
+}
+
+function sanitizeDisplayCountries(value: unknown): string[] {
+    if (!Array.isArray(value)) return [];
+    const seen = new Set<string>();
+    for (const item of value) {
+        if (typeof item === 'string' && item.trim()) {
+            seen.add(item.trim().toUpperCase());
+        }
+    }
+    return Array.from(seen).sort();
+}
+
+function parseObservedDestinations(raw: unknown): ParsedObservedDestination[] {
+    if (!Array.isArray(raw)) return [];
+    const map = new Map<
+        string,
+        { approved: Set<string>; pending: Set<string>; disapproved: Set<string> }
+    >();
+
+    for (const entry of raw) {
+        if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+        const rec = entry as Record<string, unknown>;
+        if (typeof rec.reportingContext !== 'string' || !rec.reportingContext.trim()) continue;
+        const ctx = rec.reportingContext.trim();
+        let bucket = map.get(ctx);
+        if (!bucket) {
+            bucket = { approved: new Set(), pending: new Set(), disapproved: new Set() };
+            map.set(ctx, bucket);
+        }
+        for (const c of sanitizeDisplayCountries(rec.approvedCountries)) bucket.approved.add(c);
+        for (const c of sanitizeDisplayCountries(rec.pendingCountries)) bucket.pending.add(c);
+        for (const c of sanitizeDisplayCountries(rec.disapprovedCountries)) bucket.disapproved.add(c);
+    }
+
+    return Array.from(map.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([reportingContext, bucket]) => ({
+            reportingContext,
+            approvedCountries: Array.from(bucket.approved).sort(),
+            pendingCountries: Array.from(bucket.pending).sort(),
+            disapprovedCountries: Array.from(bucket.disapproved).sort(),
+        }));
+}
+
 export default function Merchant3AlphaPanel() {
     const [overview, setOverview] = useState<Merchant3AlphaOverview | null>(null);
     const [loading, setLoading] = useState(true);
@@ -225,6 +275,13 @@ export default function Merchant3AlphaPanel() {
     }
 
     const { credentialsStatus, commerceReadiness, statusSummary } = overview;
+    const observedContexts = Array.from(
+        new Set(
+            overview.productStatuses.flatMap((item) =>
+                parseObservedDestinations(item.destination_statuses).map((dest) => dest.reportingContext)
+            )
+        )
+    ).sort();
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -612,7 +669,7 @@ export default function Merchant3AlphaPanel() {
                                   ? 'warn'
                                   : 'neutral'
                         )}
-                        {statusBadge(`Aprovados: ${statusSummary.approved}`, 'ok')}
+                        {statusBadge(`Aprovados (obs.): ${statusSummary.approved}`, 'ok')}
                         {statusBadge(`Limitados: ${statusSummary.limited}`, 'warn')}
                         {statusBadge(`Pendentes: ${statusSummary.pending}`, 'neutral')}
                         {statusBadge(`Reprovados: ${statusSummary.disapproved}`, 'error')}
@@ -646,6 +703,25 @@ export default function Merchant3AlphaPanel() {
                     </span>
                 </div>
 
+                {overview.productStatuses.length > 0 && (
+                    <div
+                        style={{
+                            padding: '10px 12px',
+                            background: 'rgba(148, 163, 184, 0.08)',
+                            border: '1px solid rgba(148, 163, 184, 0.25)',
+                            borderRadius: '8px',
+                            fontSize: '0.78rem',
+                            color: '#d1d5db',
+                            lineHeight: 1.5,
+                        }}
+                    >
+                        <strong>Destinos observados nesta leitura:</strong>{' '}
+                        {observedContexts.length > 0 ? observedContexts.join(', ') : 'nenhum contexto retornado'}.{' '}
+                        O <em>status consolidado</em> reflete apenas os destinos efetivamente retornados pelo Google Merchant API.
+                        Destinos ausentes da resposta (por exemplo, <code>SHOPPING_ADS</code> quando não retornado) não equivalem a aprovação nem reprovação universal.
+                    </div>
+                )}
+
                 {statusSummary.unverifiedLocalProducts > 0 && (
                     <div
                         style={{
@@ -673,29 +749,76 @@ export default function Merchant3AlphaPanel() {
                                 <tr style={{ borderBottom: '1px solid #2b2b2b', color: '#9ca3af', textAlign: 'left' }}>
                                     <th style={{ padding: '8px' }}>Produto</th>
                                     <th style={{ padding: '8px' }}>Offer ID</th>
-                                    <th style={{ padding: '8px' }}>Status Oficial</th>
+                                    <th style={{ padding: '8px' }}>Status Consolidado</th>
+                                    <th style={{ padding: '8px' }}>Destinos Observados</th>
                                     <th style={{ padding: '8px' }}>Issues</th>
                                     <th style={{ padding: '8px' }}>Última Consulta</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                {overview.productStatuses.map((item) => (
-                                    <tr key={item.produto_id} style={{ borderBottom: '1px solid #222' }}>
-                                        <td style={{ padding: '8px', color: '#f3f4f6', fontWeight: 600 }}>
-                                            #{item.produto_id} {item.product_name || ''}
-                                        </td>
-                                        <td style={{ padding: '8px', color: '#9ca3af' }}>{item.google_offer_id}</td>
-                                        <td style={{ padding: '8px' }}>
-                                            {statusBadge(item.approval_status, approvalTone(item.approval_status))}
-                                        </td>
-                                        <td style={{ padding: '8px', color: '#d1d5db' }}>{item.item_issues_count}</td>
-                                        <td style={{ padding: '8px', color: '#9ca3af' }}>
-                                            {item.last_google_sync_at
-                                                ? new Date(item.last_google_sync_at).toLocaleString('pt-BR')
-                                                : '—'}
-                                        </td>
-                                    </tr>
-                                ))}
+                                {overview.productStatuses.map((item) => {
+                                    const observedDests = parseObservedDestinations(item.destination_statuses);
+                                    return (
+                                        <tr key={item.produto_id} style={{ borderBottom: '1px solid #222' }}>
+                                            <td style={{ padding: '8px', color: '#f3f4f6', fontWeight: 600 }}>
+                                                #{item.produto_id} {item.product_name || ''}
+                                            </td>
+                                            <td style={{ padding: '8px', color: '#9ca3af' }}>{item.google_offer_id}</td>
+                                            <td style={{ padding: '8px' }}>
+                                                {statusBadge(item.approval_status, approvalTone(item.approval_status))}
+                                            </td>
+                                            <td style={{ padding: '8px' }}>
+                                                {observedDests.length === 0 ? (
+                                                    <span style={{ color: '#9ca3af', fontSize: '0.75rem' }}>
+                                                        Nenhum destino reportado
+                                                    </span>
+                                                ) : (
+                                                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                                                        {observedDests.map((dest) => {
+                                                            const parts: string[] = [];
+                                                            if (dest.approvedCountries.length > 0) {
+                                                                parts.push(`✓ ${dest.approvedCountries.join(',')}`);
+                                                            }
+                                                            if (dest.pendingCountries.length > 0) {
+                                                                parts.push(`… ${dest.pendingCountries.join(',')}`);
+                                                            }
+                                                            if (dest.disapprovedCountries.length > 0) {
+                                                                parts.push(`✗ ${dest.disapprovedCountries.join(',')}`);
+                                                            }
+                                                            const label =
+                                                                parts.length > 0
+                                                                    ? `${dest.reportingContext} · ${parts.join(' ')}`
+                                                                    : `${dest.reportingContext} · sem países`;
+                                                            const tone: 'ok' | 'warn' | 'error' | 'neutral' =
+                                                                dest.disapprovedCountries.length > 0 &&
+                                                                dest.approvedCountries.length > 0
+                                                                    ? 'warn'
+                                                                    : dest.disapprovedCountries.length > 0
+                                                                      ? 'error'
+                                                                      : dest.approvedCountries.length > 0 &&
+                                                                          dest.pendingCountries.length > 0
+                                                                        ? 'warn'
+                                                                        : dest.approvedCountries.length > 0
+                                                                          ? 'ok'
+                                                                          : 'neutral';
+                                                            return (
+                                                                <span key={dest.reportingContext}>
+                                                                    {statusBadge(label, tone)}
+                                                                </span>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                )}
+                                            </td>
+                                            <td style={{ padding: '8px', color: '#d1d5db' }}>{item.item_issues_count}</td>
+                                            <td style={{ padding: '8px', color: '#9ca3af' }}>
+                                                {item.last_google_sync_at
+                                                    ? new Date(item.last_google_sync_at).toLocaleString('pt-BR')
+                                                    : '—'}
+                                            </td>
+                                        </tr>
+                                    );
+                                })}
                             </tbody>
                         </table>
                     </div>

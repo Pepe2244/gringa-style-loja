@@ -167,6 +167,7 @@ export interface MerchantReadOnlySyncDeps {
         pagesFetched: number;
         complete: boolean;
         truncatedByMaxPages: boolean;
+        responseProjected?: boolean;
     }>;
     listDataSources?: (params: {
         accountId: string;
@@ -390,9 +391,11 @@ export async function executeMerchantReadOnlySync(
         const seenIssueKeys = new Set<string>();
         const seenOfferIds = new Set<string>();
         const observedContextSet = new Set<string>();
+        const responseProjected = productsResult.responseProjected === true;
         let unmatchedGoogleProducts = 0;
         let duplicateOfferIdsCount = 0;
         let incompleteObservationsCount = 0;
+        let protoJsonOmittedIssuesCount = 0;
 
         const approvalPriority: Record<NormalizedApprovalStatus, number> = {
             disapproved: 5,
@@ -412,13 +415,18 @@ export async function executeMerchantReadOnlySync(
                 }
             }
 
-            const mapped = mapGoogleProductToStatusAndIssues(googleProduct, localProducts, accountId);
+            const mapped = mapGoogleProductToStatusAndIssues(googleProduct, localProducts, accountId, {
+                responseProjected,
+            });
+            if (mapped.itemLevelIssuesState === 'omitted_protojson') {
+                protoJsonOmittedIssuesCount += 1;
+            }
             for (const ctx of mapped.observedReportingContexts) {
                 observedContextSet.add(ctx);
             }
 
             if (mapped.statusRow) {
-                if (!mapped.hasProductStatus || !mapped.hasCompleteItemLevelIssues) {
+                if (!mapped.isCompleteObservation) {
                     incompleteObservationsCount += 1;
                 }
 
@@ -444,7 +452,7 @@ export async function executeMerchantReadOnlySync(
 
                 observations.push({
                     produtoId: mapped.matchedLocalId,
-                    hasProductStatus: mapped.hasProductStatus,
+                    hasProductStatus: mapped.hasProductStatus && mapped.hasValidDestinationStatuses,
                     hasCompleteItemLevelIssues: mapped.hasCompleteItemLevelIssues,
                     reportingContexts: mapped.reconcilableReportingContexts,
                 });
@@ -515,6 +523,9 @@ export async function executeMerchantReadOnlySync(
             matchedLocalProducts: statusRowsToUpsert.length,
             unmatchedGoogleProducts,
             duplicateOfferIdsCount,
+            incompleteObservationsCount,
+            protoJsonOmittedIssuesCount,
+            responseProjected,
             observedContexts,
             openIssuesSynced: issuesToUpsert.length,
             reconciliationEligible: reconciliationPlan.eligible,
