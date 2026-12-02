@@ -51,6 +51,58 @@ ALTER TABLE public.merchant_issues
     ADD COLUMN IF NOT EXISTS previous_severity TEXT;
 
 -- ==============================================================================
+-- 1B. ENFORCE MANDATORY MATCHING account_id AT JOB CREATION & PAYLOAD UPDATES (P03)
+-- ==============================================================================
+CREATE OR REPLACE FUNCTION public.enforce_merchant_sync_job_account_id()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_job_account TEXT;
+    v_configured_account TEXT;
+    v_old_account TEXT;
+BEGIN
+    IF NEW.provider = 'google_merchant' AND NEW.job_type = 'readonly_pull' THEN
+        v_job_account := NULLIF(btrim(COALESCE(NEW.payload->>'account_id', '')), '');
+        IF v_job_account IS NULL OR v_job_account !~ '^[0-9]{4,20}$' THEN
+            RAISE EXCEPTION 'payload.account_id obrigatório e numérico (4-20 dígitos) para jobs Google Merchant.'
+                USING ERRCODE = '22023';
+        END IF;
+
+        IF TG_OP = 'INSERT' THEN
+            SELECT NULLIF(btrim(merchant_account_id), '')
+            INTO v_configured_account
+            FROM public.merchant_integrations
+            WHERE provider = 'google_merchant';
+
+            IF v_configured_account IS NULL OR v_configured_account <> v_job_account THEN
+                RAISE EXCEPTION 'payload.account_id (%) deve corresponder ao merchant_account_id configurado na integração.', v_job_account
+                    USING ERRCODE = '22023';
+            END IF;
+        ELSIF TG_OP = 'UPDATE' THEN
+            v_old_account := NULLIF(btrim(COALESCE(OLD.payload->>'account_id', '')), '');
+            IF v_old_account IS NOT NULL AND v_old_account ~ '^[0-9]{4,20}$' AND v_job_account <> v_old_account THEN
+                RAISE EXCEPTION 'Alteração do payload.account_id em job existente não é permitida.'
+                    USING ERRCODE = '22023';
+            END IF;
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_enforce_merchant_sync_job_account_id ON public.merchant_sync_jobs;
+CREATE TRIGGER trg_enforce_merchant_sync_job_account_id
+    BEFORE INSERT OR UPDATE OF payload ON public.merchant_sync_jobs
+    FOR EACH ROW
+    EXECUTE FUNCTION public.enforce_merchant_sync_job_account_id();
+
+REVOKE ALL ON FUNCTION public.enforce_merchant_sync_job_account_id() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.enforce_merchant_sync_job_account_id() TO service_role;
+
+-- ==============================================================================
 -- 2. CLAIM RPC WITH KILL-SWITCH GOVERNANCE, CONSISTENT LOCK ORDER & ACCOUNT CHECK
 -- ==============================================================================
 CREATE OR REPLACE FUNCTION public.claim_merchant_sync_job(
@@ -119,6 +171,7 @@ BEGIN
         AND COALESCE((v_int.config->>'write_locked')::boolean, false) = true
         AND COALESCE((v_int.config->>'alpha_readonly')::boolean, false) = true
         AND v_configured_account IS NOT NULL
+        AND v_configured_account ~ '^[0-9]{4,20}$'
     );
 
     -- Recover interrupted running jobs whose lease is null or expired
@@ -188,12 +241,12 @@ BEGIN
         END IF;
 
         v_job_account := NULLIF(btrim(v_candidate.payload->>'account_id'), '');
-        IF v_job_account IS NOT NULL AND v_job_account <> v_configured_account THEN
+        IF v_job_account IS NULL OR v_job_account !~ '^[0-9]{4,20}$' OR v_job_account <> v_configured_account THEN
             UPDATE public.merchant_sync_jobs
             SET
                 status = 'cancelled',
                 finished_at = v_now,
-                error_message = 'Conta Merchant do job divergente da integração autorizada.'
+                error_message = 'Conta Merchant do job ausente, inválida ou divergente da integração autorizada.'
             WHERE id = v_candidate.id
               AND status = 'queued';
             CONTINUE;
@@ -245,6 +298,8 @@ DECLARE
     v_int public.merchant_integrations%ROWTYPE;
     v_job public.merchant_sync_jobs%ROWTYPE;
     v_now TIMESTAMPTZ;
+    v_configured_account TEXT;
+    v_job_account TEXT;
     v_lease_secs INTEGER := GREATEST(30, LEAST(900, COALESCE(p_lease_seconds, 120)));
     v_rows INTEGER := 0;
 BEGIN
@@ -292,12 +347,16 @@ BEGIN
     FOR UPDATE;
 
     v_now := clock_timestamp();
+    v_configured_account := NULLIF(btrim(v_int.merchant_account_id), '');
+    v_job_account := NULLIF(btrim(v_job.payload->>'account_id'), '');
 
     IF v_int.provider IS NULL
        OR v_int.enabled <> true
        OR v_int.sync_mode <> 'xml_primary_api_readonly'
        OR COALESCE((v_int.config->>'write_locked')::boolean, false) <> true
-       OR COALESCE((v_int.config->>'alpha_readonly')::boolean, false) <> true THEN
+       OR COALESCE((v_int.config->>'alpha_readonly')::boolean, false) <> true
+       OR v_configured_account IS NULL
+       OR v_configured_account !~ '^[0-9]{4,20}$' THEN
         RETURN false;
     END IF;
 
@@ -306,7 +365,9 @@ BEGIN
        OR v_job.lease_owner IS DISTINCT FROM p_lease_owner
        OR v_job.fencing_token <> p_fencing_token
        OR v_job.lease_expires_at IS NULL
-       OR v_job.lease_expires_at <= v_now THEN
+       OR v_job.lease_expires_at <= v_now
+       OR v_job_account IS NULL
+       OR v_job_account <> v_configured_account THEN
         RETURN false;
     END IF;
 
@@ -388,7 +449,8 @@ BEGIN
     IF p_job_id IS NULL
        OR NULLIF(btrim(p_lease_owner), '') IS NULL
        OR p_fencing_token IS NULL OR p_fencing_token <= 0
-       OR v_clean_account_id IS NULL THEN
+       OR v_clean_account_id IS NULL
+       OR v_clean_account_id !~ '^[0-9]{4,20}$' THEN
         RAISE EXCEPTION 'Parâmetros obrigatórios inválidos em commit_merchant_readonly_sync_result.';
     END IF;
 
@@ -499,7 +561,14 @@ BEGIN
         );
     END IF;
 
-    IF v_job_account_id IS NOT NULL AND v_job_account_id <> v_clean_account_id THEN
+    IF v_job_account_id IS NULL THEN
+        RETURN jsonb_build_object(
+            'committed', false,
+            'reason', 'ACCOUNT_ID_MISSING_IN_JOB'
+        );
+    END IF;
+
+    IF v_job_account_id <> v_clean_account_id THEN
         RETURN jsonb_build_object(
             'committed', false,
             'reason', 'ACCOUNT_ID_MISMATCH_JOB'
@@ -516,8 +585,7 @@ BEGIN
     IF EXISTS (
         SELECT 1
         FROM jsonb_array_elements(COALESCE(p_statuses, '[]'::jsonb)) AS elem
-        WHERE NULLIF(btrim(elem->>'account_id'), '') IS NOT NULL
-          AND btrim(elem->>'account_id') <> v_clean_account_id
+        WHERE NULLIF(btrim(elem->>'account_id'), '') IS DISTINCT FROM v_clean_account_id
     ) THEN
         RETURN jsonb_build_object(
             'committed', false,
@@ -528,12 +596,23 @@ BEGIN
     IF EXISTS (
         SELECT 1
         FROM jsonb_array_elements(COALESCE(p_issues, '[]'::jsonb)) AS elem
-        WHERE NULLIF(btrim(elem->>'account_id'), '') IS NOT NULL
-          AND btrim(elem->>'account_id') <> v_clean_account_id
+        WHERE NULLIF(btrim(elem->>'account_id'), '') IS DISTINCT FROM v_clean_account_id
     ) THEN
         RETURN jsonb_build_object(
             'committed', false,
             'reason', 'ACCOUNT_ID_MISMATCH_ISSUE_PAYLOAD'
+        );
+    END IF;
+
+    -- P02: Exclusive official origin enforcement in readonly Google Merchant sync RPC
+    IF EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements(COALESCE(p_issues, '[]'::jsonb)) AS elem
+        WHERE NULLIF(btrim(elem->>'source'), '') IS DISTINCT FROM 'google_merchant_api'
+    ) THEN
+        RETURN jsonb_build_object(
+            'committed', false,
+            'reason', 'INVALID_ISSUE_SOURCE_PAYLOAD'
         );
     END IF;
 
@@ -614,7 +693,7 @@ BEGIN
         v_clean_account_id,
         COALESCE(NULLIF(btrim(elem->>'reporting_context'), ''), 'GENERAL'),
         elem->>'issue_key',
-        COALESCE(NULLIF(elem->>'source', ''), 'google_merchant_api'),
+        'google_merchant_api',
         elem->>'code',
         COALESCE(NULLIF(elem->>'severity', ''), 'info'),
         NULLIF(elem->>'attribute', ''),

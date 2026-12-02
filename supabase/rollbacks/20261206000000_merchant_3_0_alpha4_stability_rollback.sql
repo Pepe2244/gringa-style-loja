@@ -13,7 +13,9 @@ UPDATE public.merchant_integrations
 SET enabled = false
 WHERE provider = 'google_merchant';
 
--- 2. Remove Alpha.4-only transition RPC and overloaded Alpha.4 signatures
+-- 2. Remove Alpha.4-only trigger, transition RPC and overloaded Alpha.4 signatures
+DROP TRIGGER IF EXISTS trg_enforce_merchant_sync_job_account_id ON public.merchant_sync_jobs;
+DROP FUNCTION IF EXISTS public.enforce_merchant_sync_job_account_id();
 DROP FUNCTION IF EXISTS public.admin_transition_merchant_issue_status(UUID, TEXT, TEXT, TEXT);
 DROP FUNCTION IF EXISTS public.commit_merchant_readonly_sync_result(UUID, TEXT, BIGINT, TEXT, JSONB, JSONB, JSONB, JSONB, TEXT);
 DROP FUNCTION IF EXISTS public.fail_merchant_sync_job(UUID, TEXT, BIGINT, TEXT, BOOLEAN);

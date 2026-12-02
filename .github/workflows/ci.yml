@@ -13,6 +13,12 @@ jobs:
       NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
       NEXT_PUBLIC_SUPABASE_ANON_KEY: ci-placeholder-anon-key
       SUPABASE_SERVICE_ROLE_KEY: ci-placeholder-service-role-key
+      ADMIN_PASSWORD: ci-placeholder-admin-password
+      ADMIN_SESSION_SECRET: ci-placeholder-admin-session-secret
+      R2_ACCESS_KEY_ID: ci-placeholder-r2-access-key
+      R2_SECRET_ACCESS_KEY: ci-placeholder-r2-secret-key
+      SUPERFRETE_TOKEN: ci-placeholder-superfrete-token
+      CRON_SECRET: ci-placeholder-cron-secret
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -24,3 +30,4 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
+      - run: npm run audit:bundle

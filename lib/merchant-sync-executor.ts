@@ -15,6 +15,7 @@ import {
     type LocalCatalogProductRef,
     type MerchantSyncMode,
     type NormalizedApprovalStatus,
+    type NormalizedMerchantIssueRow,
     type NormalizedMerchantProductStatusRow,
 } from './merchant-api-client.ts';
 import {
@@ -238,6 +239,9 @@ export async function executeMerchantReadOnlySync(
     }
 
     const accountId = integration!.merchant_account_id!.trim();
+    if (!/^\d{4,20}$/.test(accountId)) {
+        throw new Error('Merchant Account ID inválido ou fora do formato numérico (4-20 dígitos).');
+    }
 
     if (!deps.getAccessToken) {
         throw new Error('Provedor de token OAuth Google não fornecido.');
@@ -381,7 +385,7 @@ export async function executeMerchantReadOnlySync(
 
         const localProducts = localProductsRes.data || [];
         const statusRowMap = new Map<number, NormalizedMerchantProductStatusRow>();
-        const issuesToUpsert: unknown[] = [];
+        const issuesToUpsert: NormalizedMerchantIssueRow[] = [];
         const observations: ProductReconciliationObservation[] = [];
         const seenIssueKeys = new Set<string>();
         const seenOfferIds = new Set<string>();
@@ -449,6 +453,16 @@ export async function executeMerchantReadOnlySync(
             }
 
             for (const issue of mapped.issues) {
+                if (issue.source !== 'google_merchant_api') {
+                    throw new MerchantApiSecurityError(
+                        `Origem inválida em payload de sincronização Google Merchant: ${String(issue.source)}`
+                    );
+                }
+                if (issue.account_id !== accountId) {
+                    throw new MerchantApiSecurityError(
+                        `account_id divergente em issue (${String(issue.account_id)} != ${accountId}).`
+                    );
+                }
                 if (seenIssueKeys.has(issue.issue_key)) continue;
                 seenIssueKeys.add(issue.issue_key);
                 issuesToUpsert.push(issue);
@@ -456,6 +470,13 @@ export async function executeMerchantReadOnlySync(
         }
 
         const statusRowsToUpsert = Array.from(statusRowMap.values());
+        for (const statusRow of statusRowsToUpsert) {
+            if (statusRow.account_id !== accountId) {
+                throw new MerchantApiSecurityError(
+                    `account_id divergente em status (${String(statusRow.account_id)} != ${accountId}).`
+                );
+            }
+        }
         const observedContexts = Array.from(observedContextSet).sort();
 
         const reconciliationPlan = buildGranularReconciliationPlan({

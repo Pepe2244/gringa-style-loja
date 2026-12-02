@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
     assertMerchantApiOperationAllowed,
     fetchMerchantAccountProducts,
@@ -497,4 +498,163 @@ test('Alpha.4 Governance & Immutability: migrations anteriores intactas, Alpha.4
 
     const middlewareSrc = readProjectFile('middleware.ts');
     assert.match(middlewareSrc, /'\/api\/cron\/merchant-sync'/);
+
+    // 4. Feed XML e gerador Merchant preservados intactos desde HEAD
+    const diffFeed = execFileSync(
+        'git',
+        ['diff', '--name-only', 'HEAD', '--', 'app/api/google-feed', 'lib/merchant.ts'],
+        { encoding: 'utf8' }
+    ).trim();
+    assert.equal(diffFeed, '', 'Feed XML e regras comerciais de produtos devem permanecer intactos');
+});
+
+test('Alpha.4 Final Gate P01: audit-open-next-secrets aprova bundle limpo e reprova vazamento sem imprimir segredos', () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), 'alpha4-secret-gate-'));
+    try {
+        const cleanDir = path.join(tmpBase, 'clean-open-next');
+        fs.mkdirSync(path.join(cleanDir, 'cloudflare'), { recursive: true });
+        fs.writeFileSync(
+            path.join(cleanDir, 'cloudflare', 'next-env.mjs'),
+            'export const production = {"NEXT_PUBLIC_SUPABASE_URL":"https://example.supabase.co"};\nexport const development = {};\nexport const test = {};\n'
+        );
+        fs.writeFileSync(path.join(cleanDir, 'worker.js'), 'console.log("clean-worker");\n');
+
+        const envFile = path.join(tmpBase, '.env.synthetic');
+        const syntheticPass = 'SYNTHETIC_ADMIN_PASS_998877';
+        const syntheticSbSecret = 'sb_secret_SyntheticTokenValue123456';
+        fs.writeFileSync(envFile, `ADMIN_PASSWORD=${syntheticPass}\nSUPABASE_SERVICE_ROLE_KEY=${syntheticSbSecret}\n`);
+
+        const cleanRes = spawnSync(
+            process.execPath,
+            [path.join(ROOT, 'scripts', 'audit-open-next-secrets.mjs'), '--dir', cleanDir, '--env-file', envFile],
+            { encoding: 'utf8' }
+        );
+        assert.equal(cleanRes.status, 0, `Bundle limpo deveria passar: ${cleanRes.stderr}`);
+        assert.match(cleanRes.stdout, /LEAK_HITS:\s*0/);
+
+        // Fixture com vazamento em worker.js e chave privada em cloudflare/next-env.mjs
+        const leakyDir = path.join(tmpBase, 'leaky-open-next');
+        fs.mkdirSync(path.join(leakyDir, 'cloudflare'), { recursive: true });
+        fs.writeFileSync(
+            path.join(leakyDir, 'cloudflare', 'next-env.mjs'),
+            `export const production = {"NEXT_PUBLIC_SUPABASE_URL":"https://example.supabase.co","ADMIN_PASSWORD":"${syntheticPass}"};\nexport const development = {};\nexport const test = {};\n`
+        );
+        fs.writeFileSync(path.join(leakyDir, 'worker.js'), `const leak = "${syntheticSbSecret}"; const pem = "-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBg==\\n-----END PRIVATE KEY-----";\n`);
+
+        const leakyRes = spawnSync(
+            process.execPath,
+            [path.join(ROOT, 'scripts', 'audit-open-next-secrets.mjs'), '--dir', leakyDir, '--env-file', envFile],
+            { encoding: 'utf8' }
+        );
+        assert.equal(leakyRes.status, 1, 'Gate de segredos deve falhar quando houver segredo privado no bundle');
+        const combinedOutput = `${leakyRes.stdout}\n${leakyRes.stderr}`;
+        assert.match(combinedOutput, /NEXT_ENV_PRIVATE_KEY/);
+        assert.match(combinedOutput, /ADMIN_PASSWORD/);
+        assert.match(combinedOutput, /SUPABASE_SECRET_KEY/);
+        assert.match(combinedOutput, /PEM_PRIVATE_KEY/);
+        assert.doesNotMatch(combinedOutput, new RegExp(syntheticPass));
+        assert.doesNotMatch(combinedOutput, new RegExp(syntheticSbSecret));
+    } finally {
+        fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
+});
+
+test('Alpha.4 Final Gate P02 & P03: enqueueJob exige account_id valido e commit recebe source exclusivo google_merchant_api', async () => {
+    let enqueuedAccountId: unknown = null;
+    let committedSources: unknown[] = [];
+
+    const adapter = createAdapter({
+        async enqueueJob(input) {
+            enqueuedAccountId = input.payload.account_id;
+            return { data: { id: 'job-p03' }, error: null };
+        },
+        async commitSyncResult(params) {
+            committedSources = (params.p_issues as Array<{ source?: unknown }>).map((i) => i.source);
+            return {
+                data: {
+                    committed: true,
+                    final_status: 'succeeded',
+                    statuses_upserted: 1,
+                    issues_upserted: committedSources.length,
+                    issues_resolved: 0,
+                    ignored_preserved: 0,
+                    fencing_token: params.p_fencing_token,
+                },
+                error: null,
+            };
+        },
+    });
+
+    const okRes = await executeMerchantReadOnlySync(
+        adapter,
+        { actor: 'admin', trigger: 'admin_manual', leaseOwner: 'w-p02-p03' },
+        {
+            ...okDeps,
+            fetchProducts: async () => ({
+                products: [
+                    {
+                        offerId: '28',
+                        productStatus: {
+                            destinationStatuses: [{ reportingContext: 'SHOPPING_ADS', approvedCountries: ['BR'] }],
+                            itemLevelIssues: [
+                                {
+                                    code: 'missing_shipping',
+                                    severity: 'warning',
+                                    reportingContext: 'SHOPPING_ADS',
+                                    description: 'Frete pendente',
+                                },
+                            ],
+                        },
+                    },
+                ],
+                pagesFetched: 1,
+                complete: true,
+                truncatedByMaxPages: false,
+            }),
+            listDataSources: async () => [],
+        }
+    );
+
+    assert.equal(okRes.status, 'succeeded');
+    assert.equal(enqueuedAccountId, '5342198765');
+    assert.deepEqual(committedSources, ['google_merchant_api']);
+
+    // Rejeita account_id malformado mesmo se integracao estiver habilitada com valor nao numerico
+    const badAccountAdapter = createAdapter({
+        async getIntegration() {
+            return {
+                data: {
+                    provider: 'google_merchant',
+                    enabled: true,
+                    sync_mode: 'xml_primary_api_readonly',
+                    merchant_account_id: 'abc-invalido',
+                    config: { write_locked: true, alpha_readonly: true },
+                    last_fencing_token: 0,
+                    last_synced_account_id: null,
+                },
+                error: null,
+            };
+        },
+    });
+    await assert.rejects(
+        () =>
+            executeMerchantReadOnlySync(
+                badAccountAdapter,
+                { actor: 'admin', trigger: 'admin_manual' },
+                okDeps
+            ),
+        /inválido|numérico/i
+    );
+});
+
+test('Alpha.4 Final Gate P04: SQL enforces P02 source & P03 job account_id e runner trata RPC ausente em Alpha.3', () => {
+    const alpha4Sql = readProjectFile('supabase/migrations/20261206000000_merchant_3_0_alpha4_stability.sql');
+    assert.match(alpha4Sql, /CREATE OR REPLACE FUNCTION public\.enforce_merchant_sync_job_account_id\(\)/);
+    assert.match(alpha4Sql, /trg_enforce_merchant_sync_job_account_id/);
+    assert.match(alpha4Sql, /INVALID_ISSUE_SOURCE_PAYLOAD/);
+    assert.match(alpha4Sql, /ACCOUNT_ID_MISSING_IN_JOB/);
+
+    const runnerSrc = readProjectFile('lib/merchant-sync-runner.ts');
+    assert.match(runnerSrc, /PGRST202/);
+    assert.match(runnerSrc, /20261206000000_merchant_3_0_alpha4_stability\.sql/);
 });

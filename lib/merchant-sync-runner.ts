@@ -579,6 +579,18 @@ export async function transitionMerchantIssueStatus(
     });
 
     if (error) {
+        const code = typeof error.code === 'string' ? error.code : '';
+        const msg = typeof error.message === 'string' ? error.message.toLowerCase() : '';
+        if (
+            code === 'PGRST202' ||
+            code === '42883' ||
+            msg.includes('admin_transition_merchant_issue_status') ||
+            msg.includes('could not find the function')
+        ) {
+            throw new Error(
+                'A função de transição de diagnósticos ainda não está disponível neste banco. Aplique a migration 20261206000000_merchant_3_0_alpha4_stability.sql primeiro.'
+            );
+        }
         throw error;
     }
 

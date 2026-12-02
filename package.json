@@ -12,8 +12,9 @@
     "format": "prettier --write .",
     "test": "node --test tests/*.test.mts",
     "typecheck": "tsc --noEmit",
-    "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
-    "deploy": "opennextjs-cloudflare build && opennextjs-cloudflare deploy"
+    "audit:bundle": "node scripts/audit-open-next-secrets.mjs",
+    "preview": "node scripts/build.cjs && opennextjs-cloudflare preview",
+    "deploy": "node scripts/build.cjs && opennextjs-cloudflare deploy"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1113.0",
