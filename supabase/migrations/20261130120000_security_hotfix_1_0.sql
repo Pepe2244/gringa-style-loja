@@ -9,9 +9,14 @@
 --              - Removes participantes_rifa from supabase_realtime publication
 --              - Hardens all 8 SECURITY DEFINER RPCs with backend-only authorization guards, safe search_path,
 --                parameter validation, schema-drift resilience, and strict service_role-only EXECUTE ACLs.
--- Target: Applied BEFORE Merchant 2.1 (20261201000000) and Merchant 3.0 Alpha.2 (20261205000000).
+--              - Preserves 100% of existing data across all 17 tables (zero DML/DELETE/TRUNCATE/UPDATE on user data,
+--                including historical notificacoes_push_queue and push_subscriptions records).
+-- Target: Applied BEFORE Merchant 2.1 (20261201000000) and Merchant 3.0 Alpha.3 (20261205000000).
 
 BEGIN;
+
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '30s';
 
 -- ==============================================================================
 -- 1. REMOCAO DO TRIGGER LEGADO COM CREDENCIAL EXTERNA (AGENTE 5)
@@ -40,23 +45,17 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON TABLES 
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON SEQUENCES TO postgres, service_role;
 ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON FUNCTIONS TO postgres, service_role;
 
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'supabase_admin') THEN
-        BEGIN
-            EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public REVOKE ALL ON TABLES FROM PUBLIC, anon, authenticated';
-            EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public REVOKE ALL ON SEQUENCES FROM PUBLIC, anon, authenticated';
-            EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM PUBLIC, anon, authenticated';
-            EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT ALL ON TABLES TO postgres, service_role';
-            EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT ALL ON SEQUENCES TO postgres, service_role';
-            EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT ALL ON FUNCTIONS TO postgres, service_role';
-        EXCEPTION
-            WHEN insufficient_privilege THEN
-                RAISE NOTICE 'Sem privilegio para alterar default ACL de supabase_admin neste contexto; seguindo com postgres.';
-        END;
-    END IF;
-END
-$$;
+-- PostgreSQL concede EXECUTE para PUBLIC em funcoes criadas em qualquer schema quando nao ha
+-- revogacao global (sem IN SCHEMA). Os demais schemas gerenciados (auth, realtime, extensions,
+-- supabase_functions, graphql, graphql_public) pertencem a supabase_admin / supabase_auth_admin
+-- e storage possui default ACL explicito proprio para postgres. Qualquer funcao futura criada
+-- manualmente por postgres fora de public que exija acesso publico devera receber GRANT explicito.
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+
+-- Observacao: supabase_admin eh um papel gerenciado pela plataforma Supabase; seus
+-- default privileges nao sao alterados aqui por ausencia de privilegio/suporte no
+-- contexto gerenciado. Em contrapartida, toda migracao subsequente (ex: Merchant 2.1
+-- e Merchant 3.0 Alpha.3) aplica REVOKE/GRANT explicito em todos os objetos criados.
 
 -- ==============================================================================
 -- 4. RLS E PRIVILEGIOS DE MENOR PRIVILEGIO NAS 17 TABELAS (AGENTE 1, 3, 4, 5)
@@ -90,6 +89,7 @@ DECLARE
         'rifas'
     ];
     col text;
+    all_cols_sql text;
     produto_public_whitelist text[] := ARRAY[
         'id', 'created_at', 'updated_at', 'nome', 'slug', 'descricao',
         'preco', 'preco_promocional', 'preco_pix', 'inicio_promocao', 'fim_promocao',
@@ -112,11 +112,19 @@ DECLARE
     ];
     config_site_cols_sql text;
 BEGIN
-    -- 4.1 Habilitar RLS, revogar tudo de PUBLIC/anon/authenticated e conceder ALL a service_role
+    -- 4.1 Habilitar RLS, revogar privilegios de tabela e de coluna de PUBLIC/anon/authenticated e conceder ALL a service_role
     FOREACH tbl IN ARRAY all_tables LOOP
         IF to_regclass(format('public.%I', tbl)) IS NOT NULL THEN
             EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', tbl);
             EXECUTE format('REVOKE ALL PRIVILEGES ON TABLE public.%I FROM PUBLIC, anon, authenticated', tbl);
+            SELECT string_agg(quote_ident(column_name), ', ' ORDER BY ordinal_position)
+            INTO all_cols_sql
+            FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND table_name = tbl;
+            IF all_cols_sql IS NOT NULL THEN
+                EXECUTE format('REVOKE ALL (%s) ON TABLE public.%I FROM PUBLIC, anon, authenticated', all_cols_sql, tbl);
+            END IF;
             EXECUTE format('GRANT ALL PRIVILEGES ON TABLE public.%I TO service_role', tbl);
         END IF;
     END LOOP;
@@ -305,6 +313,32 @@ END
 $$;
 
 -- ==============================================================================
+-- 7.1 COMPATIBILIDADE DE STATUS 'pausada' NA CONSTRAINT DE public.rifas
+-- ==============================================================================
+DO $$
+DECLARE
+    v_chk_name text;
+BEGIN
+    IF to_regclass('public.rifas') IS NOT NULL THEN
+        FOR v_chk_name IN
+            SELECT con.conname
+            FROM pg_constraint AS con
+            WHERE con.conrelid = 'public.rifas'::regclass
+              AND con.contype = 'c'
+              AND pg_get_constraintdef(con.oid) ~* '\ystatus\y'
+        LOOP
+            EXECUTE format('ALTER TABLE public.rifas DROP CONSTRAINT IF EXISTS %I', v_chk_name);
+        END LOOP;
+
+        ALTER TABLE public.rifas DROP CONSTRAINT IF EXISTS rifas_status_check;
+        ALTER TABLE public.rifas
+            ADD CONSTRAINT rifas_status_check
+            CHECK (status = ANY (ARRAY['ativa'::text, 'pausada'::text, 'finalizada'::text, 'cancelada'::text]));
+    END IF;
+END
+$$;
+
+-- ==============================================================================
 -- 8. HARDENING DAS 9 FUNCOES ATIVAS (AGENTE 2 & 5)
 -- ==============================================================================
 -- Padrao de guarda interna para todas as funcoes SECURITY DEFINER:
@@ -396,12 +430,18 @@ BEGIN
     IF v_status = 'cancelada' THEN
         RAISE EXCEPTION 'A rifa está cancelada.';
     END IF;
+    IF v_status = 'finalizada' THEN
+        RAISE EXCEPTION 'Esta rifa já foi finalizada.';
+    END IF;
 
-    PERFORM 1 FROM public.premios WHERE id = p_premio_id AND rifa_id = p_rifa_id FOR UPDATE;
-    IF NOT FOUND THEN
+    PERFORM 1 FROM public.premios WHERE rifa_id = p_rifa_id FOR UPDATE;
+    IF NOT EXISTS (SELECT 1 FROM public.premios WHERE id = p_premio_id AND rifa_id = p_rifa_id) THEN
         RAISE EXCEPTION 'Prêmio não encontrado nesta rifa.';
     END IF;
-    IF EXISTS (SELECT 1 FROM public.premios WHERE id = p_premio_id AND vencedor_nome IS NOT NULL) THEN
+    IF EXISTS (
+        SELECT 1 FROM public.premios
+        WHERE id = p_premio_id AND (vencedor_nome IS NOT NULL OR vencedor_numero IS NOT NULL)
+    ) THEN
         RAISE EXCEPTION 'Este prêmio já possui um vencedor.';
     END IF;
 
@@ -455,7 +495,8 @@ BEGIN
     INTO v_remaining_prizes
     FROM public.premios
     WHERE rifa_id = p_rifa_id
-      AND vencedor_nome IS NULL;
+      AND vencedor_nome IS NULL
+      AND vencedor_numero IS NULL;
 
     v_raffle_finalized := (v_remaining_prizes = 0);
 
@@ -465,7 +506,8 @@ BEGIN
             (SELECT vencedor_numero FROM public.premios WHERE rifa_id = p_rifa_id AND ordem = 1),
             numero_vencedor,
             v_winner.number
-        )
+        ),
+        data_sorteio = CASE WHEN v_raffle_finalized THEN now() ELSE data_sorteio END
     WHERE id = p_rifa_id;
 
     RETURN jsonb_build_object(
@@ -498,6 +540,8 @@ DECLARE
     v_has_discount_cols boolean;
     v_discount_qty integer;
     v_discount_price numeric;
+    v_sold integer[];
+    v_reserved integer[];
 BEGIN
     v_raw_claims := NULLIF(current_setting('request.jwt.claims', true), '');
     v_jwt_role := COALESCE(
@@ -586,9 +630,21 @@ BEGIN
             RETURNING id INTO v_id;
         END IF;
     ELSE
-        SELECT id INTO v_id FROM public.rifas WHERE id = v_requested_id FOR UPDATE;
+        SELECT id, COALESCE(numeros_vendidos, '{}'), COALESCE(numeros_reservados, '{}')
+        INTO v_id, v_sold, v_reserved
+        FROM public.rifas
+        WHERE id = v_requested_id
+        FOR UPDATE;
         IF NOT FOUND THEN
             RAISE EXCEPTION 'Rifa não encontrada.';
+        END IF;
+
+        IF EXISTS (
+            SELECT 1
+            FROM unnest(v_sold || v_reserved) AS occupied_num
+            WHERE occupied_num >= (p_raffle->>'total_numeros')::integer
+        ) THEN
+            RAISE EXCEPTION 'Não é possível reduzir o total de números abaixo dos números já vendidos ou reservados.';
         END IF;
 
         IF v_has_discount_cols THEN
@@ -625,6 +681,8 @@ BEGIN
         END IF;
     END IF;
 
+    PERFORM 1 FROM public.premios WHERE rifa_id = v_id FOR UPDATE;
+
     SELECT COALESCE(array_agg((prize->>'id')::integer), '{}')
     INTO v_prize_ids
     FROM jsonb_array_elements(p_prizes) AS prize
@@ -642,6 +700,16 @@ BEGIN
         )
     ) THEN
         RAISE EXCEPTION 'Um prêmio informado não pertence a esta rifa.';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1
+        FROM public.premios
+        WHERE rifa_id = v_id
+          AND NOT (id = ANY(v_prize_ids))
+          AND (vencedor_nome IS NOT NULL OR vencedor_numero IS NOT NULL)
+    ) THEN
+        RAISE EXCEPTION 'Não é possível remover um prêmio que já possui vencedor sorteado.';
     END IF;
 
     DELETE FROM public.premios
@@ -687,6 +755,7 @@ DECLARE
     v_jwt_role text;
     v_pg_role text;
     v_status text;
+    v_total_numeros integer;
     v_winner record;
     v_remaining_prizes integer;
     v_raffle_finalized boolean;
@@ -710,7 +779,7 @@ BEGIN
         RAISE EXCEPTION 'Dados do sorteio ou número sorteado inválidos.';
     END IF;
 
-    SELECT status INTO v_status
+    SELECT status, total_numeros INTO v_status, v_total_numeros
     FROM public.rifas
     WHERE id = p_rifa_id
     FOR UPDATE;
@@ -721,14 +790,30 @@ BEGIN
     IF v_status = 'cancelada' THEN
         RAISE EXCEPTION 'A rifa está cancelada.';
     END IF;
+    IF v_status = 'finalizada' THEN
+        RAISE EXCEPTION 'Esta rifa já foi finalizada.';
+    END IF;
+    IF p_numero >= v_total_numeros THEN
+        RAISE EXCEPTION 'Número % fora do intervalo da rifa (0 a %).', p_numero, (v_total_numeros - 1);
+    END IF;
 
-    PERFORM 1 FROM public.premios WHERE id = p_premio_id AND rifa_id = p_rifa_id FOR UPDATE;
-    IF NOT FOUND THEN
+    PERFORM 1 FROM public.premios WHERE rifa_id = p_rifa_id FOR UPDATE;
+    IF NOT EXISTS (SELECT 1 FROM public.premios WHERE id = p_premio_id AND rifa_id = p_rifa_id) THEN
         RAISE EXCEPTION 'Prêmio não encontrado nesta rifa.';
     END IF;
 
-    IF EXISTS (SELECT 1 FROM public.premios WHERE id = p_premio_id AND vencedor_nome IS NOT NULL) THEN
+    IF EXISTS (
+        SELECT 1 FROM public.premios
+        WHERE id = p_premio_id AND (vencedor_nome IS NOT NULL OR vencedor_numero IS NOT NULL)
+    ) THEN
         RAISE EXCEPTION 'Este prêmio já possui um vencedor.';
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM public.premios
+        WHERE rifa_id = p_rifa_id AND vencedor_numero = p_numero
+    ) THEN
+        RAISE EXCEPTION 'O número % já foi sorteado em outro prêmio desta rifa.', p_numero;
     END IF;
 
     SELECT participant.id, participant.nome, participant.telefone
@@ -753,20 +838,20 @@ BEGIN
     INTO v_remaining_prizes
     FROM public.premios
     WHERE rifa_id = p_rifa_id
+      AND vencedor_nome IS NULL
       AND vencedor_numero IS NULL;
 
     v_raffle_finalized := (v_remaining_prizes = 0);
 
-    IF v_raffle_finalized THEN
-        UPDATE public.rifas
-        SET status = 'finalizada',
-            numero_vencedor = COALESCE(
-                (SELECT vencedor_numero FROM public.premios WHERE rifa_id = p_rifa_id AND ordem = 1),
-                p_numero
-            ),
-            data_sorteio = timezone('utc'::text, now())
-        WHERE id = p_rifa_id;
-    END IF;
+    UPDATE public.rifas
+    SET status = CASE WHEN v_raffle_finalized THEN 'finalizada' ELSE status END,
+        numero_vencedor = COALESCE(
+            (SELECT vencedor_numero FROM public.premios WHERE rifa_id = p_rifa_id AND ordem = 1),
+            numero_vencedor,
+            p_numero
+        ),
+        data_sorteio = CASE WHEN v_raffle_finalized THEN now() ELSE data_sorteio END
+    WHERE id = p_rifa_id;
 
     RETURN jsonb_build_object(
         'success', true,
@@ -858,6 +943,14 @@ BEGIN
                 ORDER BY number_value
             );
         ELSIF v_current_status = 'pago' THEN
+            IF EXISTS (
+                SELECT 1
+                FROM public.premios
+                WHERE rifa_id = p_rifa_id
+                  AND vencedor_numero = ANY(v_numbers)
+            ) THEN
+                RAISE EXCEPTION 'Não é possível cancelar um participante cujo número já foi sorteado em um prêmio.';
+            END IF;
             v_sold := ARRAY(
                 SELECT number_value
                 FROM unnest(v_sold) AS number_value
@@ -1208,6 +1301,16 @@ BEGIN
             RAISE EXCEPTION 'O número % já está reservado por outro participante.', v_num;
         END IF;
     END LOOP;
+
+    IF EXISTS (
+        SELECT 1
+        FROM public.participantes_rifa AS existing_p
+        WHERE existing_p.rifa_id = id_rifa_param
+          AND existing_p.status_pagamento IN ('pendente', 'pago')
+          AND existing_p.numeros_escolhidos && numeros_escolhidos_param
+    ) THEN
+        RAISE EXCEPTION 'Um ou mais números selecionados já estão reservados ou vendidos.';
+    END IF;
 
     v_discount_qty := NULLIF(v_rifa_json ->> 'preco_numero_desconto_quantidade', '')::integer;
     v_discount_price := NULLIF(v_rifa_json ->> 'preco_numero_desconto', '')::numeric;

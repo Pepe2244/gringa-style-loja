@@ -7,17 +7,19 @@
 --   2. Nao reabre permissoes de escrita para `anon` ou `authenticated` em tabelas
 --      administrativas nem expoe colunas de credenciais em `configuracoes_site` por padrao.
 --      Caso uma regressao emergencial especifica exija reabertura temporaria, siga o
---      procedimento documentado em `docs/security-hotfix-1-0-report.md`.
+--      procedimento documentado em `docs/security-hotfix-1-0-deployment-runbook.md` e
+--      `docs/security-hotfix-1-0-report.md`.
+--   3. Nao remove nem altera registros historicos em `notificacoes_push_queue` ou `push_subscriptions`.
 
 BEGIN;
+
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '30s';
 
 -- 1. Remove view publica de configuracoes criada pelo hotfix
 DROP VIEW IF EXISTS public.configuracoes_site_publica;
 
--- 2. Restaura configuracao anterior das funcoes alteradas (mantendo apenas funcoes validas)
-ALTER FUNCTION public.set_produtos_updated_at() RESET search_path;
-
--- Restaura definicoes anteriores das 8 RPCs sem guarda interna (mantendo ACL service_role)
+-- 2. Restaura definicoes anteriores das 4 RPCs administrativas (mantendo search_path seguro e ACL service_role)
 CREATE OR REPLACE FUNCTION public.admin_delete_raffle(p_rifa_id integer) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'public', 'pg_temp'
@@ -169,7 +171,7 @@ BEGIN
                 (SELECT vencedor_numero FROM public.premios WHERE rifa_id = p_rifa_id AND ordem = 1),
                 p_numero
             ),
-            data_sorteio = timezone('utc'::text, now())
+            data_sorteio = now()
         WHERE id = p_rifa_id;
     END IF;
 
@@ -236,21 +238,21 @@ BEGIN
 END;
 $$;
 
--- 3. Mantem participantes_rifa caso aplicacao precise na publicacao realtime em rollback total
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
-        IF NOT EXISTS (
-            SELECT 1 FROM pg_publication_tables
-            WHERE pubname = 'supabase_realtime'
-              AND schemaname = 'public'
-              AND tablename = 'participantes_rifa'
-        ) THEN
-            ALTER PUBLICATION supabase_realtime ADD TABLE ONLY public.participantes_rifa;
-        END IF;
-    END IF;
-END
-$$;
+-- Garante explicitamente que nenhuma RPC administrativa volte a ser executavel por anon/authenticated no rollback
+REVOKE ALL ON FUNCTION public.admin_delete_raffle(integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_delete_raffle(integer) TO service_role;
+
+REVOKE ALL ON FUNCTION public.admin_draw_raffle_winner(integer, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_draw_raffle_winner(integer, integer) TO service_role;
+
+REVOKE ALL ON FUNCTION public.admin_set_raffle_winner_by_number(integer, integer, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_set_raffle_winner_by_number(integer, integer, integer) TO service_role;
+
+REVOKE ALL ON FUNCTION public.admin_update_participant_status(integer, integer, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.admin_update_participant_status(integer, integer, text) TO service_role;
+
+-- 3. Seguranca Realtime: participantes_rifa (dados PII) permanece fora da publicacao
+--    supabase_realtime mesmo em rollback; app/rifa/page.tsx escuta exclusivamente public.rifas.
 
 -- 4. Restaura SELECT completo de public.configuracoes_site apenas para colunas nao sensiveis
 -- (colunas de credenciais permanecem protegidas mesmo em rollback, salvo intervencao explicita)

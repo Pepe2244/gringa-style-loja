@@ -371,6 +371,7 @@ test('Alpha.3 executeMerchantReadOnlySync emits granular reconciliation scopes o
                             destinationStatuses: [
                                 { reportingContext: 'SHOPPING_ADS', approvedCountries: ['BR'] },
                             ],
+                            itemLevelIssues: [],
                         },
                     },
                     {
@@ -379,6 +380,7 @@ test('Alpha.3 executeMerchantReadOnlySync emits granular reconciliation scopes o
                             destinationStatuses: [
                                 { reportingContext: 'FREE_LISTINGS', approvedCountries: ['BR'] },
                             ],
+                            itemLevelIssues: [],
                         },
                     },
                 ],
@@ -400,4 +402,35 @@ test('Alpha.3 executeMerchantReadOnlySync emits granular reconciliation scopes o
             reporting_context: 'SHOPPING_ADS',
         },
     ]);
+
+    // Resposta sem itemLevelIssues NAO pode emitir escopos de reconciliacao (nao presume completude)
+    let sentWithoutIssuesArray: unknown[] = ['sentinel'];
+    const incompleteAdapter = createBaseAdapter({
+        async commitSyncResult(params) {
+            sentWithoutIssuesArray = params.p_reconciliation_scopes;
+            return { data: { committed: true, issues_resolved: 0, fencing_token: 1 }, error: null };
+        },
+    });
+    const incompleteRes = await executeMerchantReadOnlySync(
+        incompleteAdapter,
+        { actor: 'admin', trigger: 'admin_manual', leaseOwner: 'worker-no-issues-arr' },
+        {
+            ...baseDeps,
+            fetchProducts: async () => ({
+                products: [
+                    {
+                        offerId: '28',
+                        productStatus: {
+                            destinationStatuses: [{ reportingContext: 'SHOPPING_ADS', approvedCountries: ['BR'] }],
+                        },
+                    },
+                ],
+                pagesFetched: 1,
+                complete: true,
+                truncatedByMaxPages: false,
+            }),
+        }
+    );
+    assert.equal(incompleteRes.reconciliationApplied, false);
+    assert.deepEqual(sentWithoutIssuesArray, []);
 });

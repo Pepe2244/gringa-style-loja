@@ -1,6 +1,7 @@
 # Plano de Rotação e Revogação de Credenciais — Security Hotfix 1.0
 
-> **AVISO IMPORTANTE:** Nenhuma rotação ou revogação foi executada automaticamente. Este documento contém o plano operacional para execução controlada **somente após autorização explícita**.
+> **AVISO IMPORTANTE:** Nenhuma rotação ou revogação foi executada automaticamente. Este documento contém o plano operacional para execução controlada **somente após autorização explícita**.  
+> **Atualização Security Hardening 1.1:** Consulte também [security-hardening-1-1-rotation-runbook.md](file:///c:/Users/pedro/Desktop/gringa-style-loja-main/docs/security-hardening-1-1-rotation-runbook.md) e [security-hardening-1-1-credential-inventory.md](file:///c:/Users/pedro/Desktop/gringa-style-loja-main/docs/security-hardening-1-1-credential-inventory.md) para a migração de `ADMIN_PASSWORD`, `ADMIN_SESSION_SECRET`, `SUPABASE_SERVICE_ROLE_KEY`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` e `SUPERFRETE_TOKEN` para **Cloudflare Secrets** e auditoria completa do histórico Git.
 
 ---
 

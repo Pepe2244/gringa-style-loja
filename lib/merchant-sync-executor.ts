@@ -11,6 +11,8 @@ import {
     type GoogleMerchantProductRecord,
     type LocalCatalogProductRef,
     type MerchantSyncMode,
+    type NormalizedApprovalStatus,
+    type NormalizedMerchantProductStatusRow,
 } from './merchant-api-client.ts';
 import {
     buildGranularReconciliationPlan,
@@ -314,20 +316,48 @@ export async function executeMerchantReadOnlySync(
         }
 
         const localProducts = localProductsRes.data || [];
-        const statusRowsToUpsert: unknown[] = [];
+        const statusRowMap = new Map<number, NormalizedMerchantProductStatusRow>();
         const issuesToUpsert: unknown[] = [];
         const observations: ProductReconciliationObservation[] = [];
         const seenIssueKeys = new Set<string>();
         let unmatchedGoogleProducts = 0;
 
+        const approvalPriority: Record<NormalizedApprovalStatus, number> = {
+            disapproved: 5,
+            limited: 4,
+            pending: 3,
+            approved: 2,
+            unknown: 1,
+        };
+
         for (const googleProduct of productsResult.products) {
             const mapped = mapGoogleProductToStatusAndIssues(googleProduct, localProducts, accountId);
             if (mapped.statusRow) {
-                statusRowsToUpsert.push(mapped.statusRow);
+                const existing = statusRowMap.get(mapped.statusRow.produto_id);
+                if (!existing) {
+                    statusRowMap.set(mapped.statusRow.produto_id, mapped.statusRow);
+                } else {
+                    const nextApproval =
+                        approvalPriority[mapped.statusRow.approval_status] >
+                        approvalPriority[existing.approval_status]
+                            ? mapped.statusRow.approval_status
+                            : existing.approval_status;
+                    statusRowMap.set(mapped.statusRow.produto_id, {
+                        ...existing,
+                        approval_status: nextApproval,
+                        destination_statuses: [
+                            ...existing.destination_statuses,
+                            ...mapped.statusRow.destination_statuses,
+                        ],
+                        item_issues_count: existing.item_issues_count + mapped.statusRow.item_issues_count,
+                    });
+                }
+
                 observations.push({
                     produtoId: mapped.matchedLocalId,
                     hasProductStatus: mapped.hasProductStatus,
-                    reportingContexts: mapped.observedReportingContexts,
+                    hasCompleteItemLevelIssues: mapped.hasCompleteItemLevelIssues,
+                    reportingContexts: mapped.reconcilableReportingContexts,
                 });
             } else {
                 unmatchedGoogleProducts += 1;
@@ -339,6 +369,8 @@ export async function executeMerchantReadOnlySync(
                 issuesToUpsert.push(issue);
             }
         }
+
+        const statusRowsToUpsert = Array.from(statusRowMap.values());
 
         const reconciliationPlan = buildGranularReconciliationPlan({
             hasApiErrors: false,

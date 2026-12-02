@@ -33,9 +33,11 @@
   // Mantém as variáveis/segredos já cadastrados no painel da Cloudflare
   // em vez de apagá-los a cada deploy.
   "keep_vars": true,
-  // Segredos (ADMIN_PASSWORD, ADMIN_SESSION_SECRET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY,
-  // SUPABASE_SERVICE_ROLE_KEY, SUPERFRETE_TOKEN) devem ser cadastrados com `npx wrangler secret put NOME`
-  // e nunca versionados aqui. Somente valores não sensíveis ficam versionados em "vars".
+  // Segredos (ADMIN_PASSWORD, ADMIN_SESSION_SECRET, PAYMENT_ACCESS_SECRET,
+  // R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, SUPABASE_SERVICE_ROLE_KEY, SUPERFRETE_TOKEN,
+  // UPSTASH_REDIS_REST_URL, UPSTASH_REDIS_REST_TOKEN, CRON_SECRET, GOOGLE_SERVICE_ACCOUNT_JSON)
+  // devem ser cadastrados com `npx wrangler secret put NOME` e nunca versionados aqui.
+  // Somente valores não sensíveis ficam versionados em "vars".
   "vars": {
     "NEXT_PUBLIC_PIX_KEY": "38840525866",
     "NEXT_PUBLIC_R2_PUBLIC_URL": "https://pub-564d2f4b7a4d46f0a354513cc782519c.r2.dev",

@@ -210,9 +210,10 @@ test('Alpha.3 buildGranularReconciliationPlan reconciles only observed mapped (p
         googleProductsCount: 1,
         localActiveProductsCount: 22,
         observations: [
-            { produtoId: 28, hasProductStatus: true, reportingContexts: ['SHOPPING_ADS'] },
-            { produtoId: null, hasProductStatus: true, reportingContexts: ['SHOPPING_ADS'] },
-            { produtoId: 35, hasProductStatus: false, reportingContexts: ['SHOPPING_ADS'] },
+            { produtoId: 28, hasProductStatus: true, hasCompleteItemLevelIssues: true, reportingContexts: ['SHOPPING_ADS'] },
+            { produtoId: null, hasProductStatus: true, hasCompleteItemLevelIssues: true, reportingContexts: ['SHOPPING_ADS'] },
+            { produtoId: 35, hasProductStatus: false, hasCompleteItemLevelIssues: false, reportingContexts: ['SHOPPING_ADS'] },
+            { produtoId: 30, hasProductStatus: true, hasCompleteItemLevelIssues: false, reportingContexts: ['SHOPPING_ADS'] },
         ],
     });
     assert.equal(partialPlan.eligible, true);
@@ -262,19 +263,40 @@ test('Alpha.3 buildGranularReconciliationPlan reconciles only observed mapped (p
         previousAccountId: '123456',
         googleProductsCount: 1,
         localActiveProductsCount: 1,
-        observations: [{ produtoId: 28, hasProductStatus: true, reportingContexts: ['SHOPPING_ADS'] }],
+        observations: [{ produtoId: 28, hasProductStatus: true, hasCompleteItemLevelIssues: true, reportingContexts: ['SHOPPING_ADS'] }],
     });
     assert.equal(switchPlan.eligible, false);
     assert.deepEqual(switchPlan.scopes, []);
+
+    // 5. Multi-variante onde uma variante esta sem itemLevelIssues bloqueia reconciliacao do produto inteiro
+    const mixedVariantPlan = buildGranularReconciliationPlan({
+        hasApiErrors: false,
+        paginationComplete: true,
+        truncatedByMaxPages: false,
+        currentAccountId: '123456',
+        previousAccountId: '123456',
+        googleProductsCount: 2,
+        localActiveProductsCount: 1,
+        observations: [
+            { produtoId: 14, hasProductStatus: true, hasCompleteItemLevelIssues: true, reportingContexts: ['SHOPPING_ADS'] },
+            { produtoId: 14, hasProductStatus: true, hasCompleteItemLevelIssues: false, reportingContexts: ['SHOPPING_ADS'] },
+        ],
+    });
+    assert.equal(mixedVariantPlan.eligible, false);
+    assert.deepEqual(mixedVariantPlan.scopes, []);
 });
 
-test('Alpha.3 SQL migration enforces lease expiration in fail_merchant_sync_job, clock_timestamp() post-lock, and granular scopes', () => {
+test('Alpha.3 SQL migration enforces lease expiration in fail_merchant_sync_job, clock_timestamp() post-lock, timezone-safe TIMESTAMPTZ, and granular scopes', () => {
     const sql = fs.readFileSync(
         path.join(process.cwd(), 'supabase', 'migrations', '20261205000000_merchant_3_0_alpha_core.sql'),
         'utf8'
     );
     assert.match(sql, /v_job\.lease_expires_at IS NULL OR v_job\.lease_expires_at <= v_now/);
     assert.match(sql, /clock_timestamp\(\)/);
+    assert.doesNotMatch(sql, /timezone\('utc'::text,\s*clock_timestamp\(\)\)/i);
+    assert.doesNotMatch(sql, /timezone\('utc'::text,\s*now\(\)\)/i);
+    assert.match(sql, /SET LOCAL lock_timeout = '5s';/);
+    assert.match(sql, /SET LOCAL statement_timeout = '30s';/);
     assert.match(sql, /p_reconciliation_scopes JSONB DEFAULT '\[\]'::jsonb/);
     assert.doesNotMatch(sql, /CREATE OR REPLACE FUNCTION public\.commit_merchant_readonly_sync_result[\s\S]*?p_allow_issue_reconciliation/i);
     assert.match(sql, /SET search_path = public, pg_temp/);

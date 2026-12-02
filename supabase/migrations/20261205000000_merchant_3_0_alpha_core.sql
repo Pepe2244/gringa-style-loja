@@ -8,13 +8,18 @@
 --              safe search_path = public, pg_temp, and retention cleanup RPC.
 -- Note: Preserves 100% of existing Security Hotfix 1.0, Merchant 2.0, and Merchant 2.1 protections.
 
+BEGIN;
+
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '30s';
+
 -- 1. Shared updated_at trigger helper & monotonic fencing sequence
 CREATE OR REPLACE FUNCTION public.set_merchant_3_updated_at() RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
 BEGIN
-    NEW.updated_at = timezone('utc'::text, clock_timestamp());
+    NEW.updated_at = clock_timestamp();
     RETURN NEW;
 END;
 $$;
@@ -41,8 +46,8 @@ CREATE TABLE IF NOT EXISTS public.merchant_integrations (
     last_synced_account_id TEXT,
     last_sync_at TIMESTAMPTZ,
     last_error TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT chk_merchant_integrations_provider
         CHECK (provider IN ('google_merchant', 'google_search_console', 'google_analytics', 'superfrete')),
     CONSTRAINT chk_merchant_integrations_sync_mode
@@ -82,7 +87,7 @@ CREATE TABLE IF NOT EXISTS public.merchant_sync_jobs (
     status TEXT NOT NULL DEFAULT 'queued',
     attempts INTEGER NOT NULL DEFAULT 0,
     max_attempts INTEGER NOT NULL DEFAULT 3,
-    next_run_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+    next_run_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     lease_owner TEXT,
     lease_expires_at TIMESTAMPTZ,
     locked_at TIMESTAMPTZ,
@@ -91,10 +96,10 @@ CREATE TABLE IF NOT EXISTS public.merchant_sync_jobs (
     result_summary JSONB,
     error_message TEXT,
     created_by TEXT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     started_at TIMESTAMPTZ,
     finished_at TIMESTAMPTZ,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT chk_merchant_sync_jobs_status
         CHECK (status IN ('queued', 'running', 'succeeded', 'partial', 'failed', 'dead_letter', 'cancelled')),
     CONSTRAINT chk_merchant_sync_jobs_attempts
@@ -166,7 +171,7 @@ BEGIN
     END IF;
 
     PERFORM pg_advisory_xact_lock(hashtext(p_provider || ':' || p_job_type));
-    v_now := timezone('utc'::text, clock_timestamp());
+    v_now := clock_timestamp();
 
     -- Recover interrupted jobs whose lease is null or expired (inclusive <= v_now)
     UPDATE public.merchant_sync_jobs
@@ -300,7 +305,7 @@ BEGIN
     WHERE id = p_job_id
     FOR UPDATE;
 
-    v_now := timezone('utc'::text, clock_timestamp());
+    v_now := clock_timestamp();
 
     IF v_job.id IS NULL
        OR v_job.status <> 'running'
@@ -338,8 +343,8 @@ CREATE TABLE IF NOT EXISTS public.merchant_product_status (
     last_synced_hash TEXT,
     last_google_sync_at TIMESTAMPTZ,
     raw_status_summary JSONB NOT NULL DEFAULT '{}'::jsonb,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT chk_merchant_product_status_approval
         CHECK (approval_status IN ('approved', 'disapproved', 'pending', 'limited', 'unknown')),
     CONSTRAINT chk_merchant_product_status_issues_count
@@ -382,10 +387,10 @@ CREATE TABLE IF NOT EXISTS public.merchant_issues (
     resolution_hint TEXT,
     status TEXT NOT NULL DEFAULT 'open',
     fencing_token BIGINT NOT NULL DEFAULT 0,
-    first_seen_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
-    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+    first_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     resolved_at TIMESTAMPTZ,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT chk_merchant_issues_scope_key
         CHECK (scope_key = COALESCE(produto_id::text, 'global')),
     CONSTRAINT chk_merchant_issues_source
@@ -536,7 +541,7 @@ BEGIN
     WHERE provider = v_job.provider
     FOR UPDATE;
 
-    v_now := timezone('utc'::text, clock_timestamp());
+    v_now := clock_timestamp();
 
     IF v_job.status <> 'running'
        OR v_job.lease_owner IS DISTINCT FROM p_lease_owner
@@ -828,7 +833,7 @@ BEGIN
     WHERE provider = v_job.provider
     FOR UPDATE;
 
-    v_now := timezone('utc'::text, clock_timestamp());
+    v_now := clock_timestamp();
 
     IF v_job.id IS NULL THEN
         RETURN jsonb_build_object('updated', false, 'reason', 'JOB_NOT_FOUND', 'rows_updated', 0);
@@ -935,7 +940,7 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
     before_state JSONB,
     after_state JSONB,
     metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at
@@ -960,7 +965,7 @@ DECLARE
     v_raw_claims TEXT;
     v_jwt_role TEXT;
     v_pg_role TEXT;
-    v_now TIMESTAMPTZ := timezone('utc'::text, clock_timestamp());
+    v_now TIMESTAMPTZ := clock_timestamp();
     v_jobs_deleted INTEGER := 0;
     v_audits_deleted INTEGER := 0;
     v_jobs_cutoff TIMESTAMPTZ := v_now - make_interval(days => GREATEST(7, COALESCE(p_jobs_days, 90)));
@@ -1084,4 +1089,24 @@ COMMENT ON TABLE public.merchant_product_status IS '[Merchant 3.0 Alpha.3] Offic
 COMMENT ON TABLE public.merchant_issues IS '[Merchant 3.0 Alpha.3] Unified diagnostic issues with NULL-safe scope_key and account/destination/attribute-aware uniqueness';
 COMMENT ON TABLE public.audit_logs IS '[Merchant 3.0 Alpha.3] Sanitized administrative audit trail';
 
+-- Ensure native TIMESTAMPTZ DEFAULT now() on pre-existing Alpha tables (timezone-safe)
+ALTER TABLE public.merchant_integrations
+    ALTER COLUMN created_at SET DEFAULT now(),
+    ALTER COLUMN updated_at SET DEFAULT now();
+ALTER TABLE public.merchant_sync_jobs
+    ALTER COLUMN next_run_at SET DEFAULT now(),
+    ALTER COLUMN created_at SET DEFAULT now(),
+    ALTER COLUMN updated_at SET DEFAULT now();
+ALTER TABLE public.merchant_product_status
+    ALTER COLUMN created_at SET DEFAULT now(),
+    ALTER COLUMN updated_at SET DEFAULT now();
+ALTER TABLE public.merchant_issues
+    ALTER COLUMN first_seen_at SET DEFAULT now(),
+    ALTER COLUMN last_seen_at SET DEFAULT now(),
+    ALTER COLUMN updated_at SET DEFAULT now();
+ALTER TABLE public.audit_logs
+    ALTER COLUMN created_at SET DEFAULT now();
+
 NOTIFY pgrst, 'reload schema';
+
+COMMIT;

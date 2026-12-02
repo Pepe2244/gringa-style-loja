@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Ratelimit } from '@upstash/ratelimit';
 import { Redis } from '@upstash/redis/cloudflare';
+import { ADMIN_SESSION_COOKIE, verifyAdminSessionToken } from '@/lib/admin-session-core';
 
 // ==========================================
 // 1. CONFIGURAÇÕES DE FIREWALL (EDGE)
@@ -35,6 +36,7 @@ const RATE_LIMITS: Record<string, { maxRequests: number; windowMs: number }> = {
     '/api/analytics/session': { maxRequests: 60, windowMs: 60 * 1000 },
     '/api/push/subscribe': { maxRequests: 10, windowMs: 10 * 60 * 1000 },
     '/api/shipping': { maxRequests: 30, windowMs: 60 * 1000 },
+    '/api/indexnow': { maxRequests: 10, windowMs: 15 * 60 * 1000 },
     'default': { maxRequests: 1000, windowMs: 60 * 60 * 1000 }
 };
 
@@ -65,70 +67,6 @@ function getClientIP(request: NextRequest): string {
     }
 
     return 'unknown';
-}
-
-function base64UrlToUint8Array(base64Url: string): Uint8Array | null {
-    try {
-        const base64 = base64Url.replace(/-/g, '+').replace(/_/g, '/');
-        const padLength = (4 - (base64.length % 4)) % 4;
-        const padded = base64 + '='.repeat(padLength);
-        const binary = atob(padded);
-        const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) {
-            bytes[i] = binary.charCodeAt(i);
-        }
-        return bytes;
-    } catch {
-        return null;
-    }
-}
-
-async function verifyAdminSessionToken(token: string | undefined): Promise<boolean> {
-    if (!token) return false;
-    const secret = process.env.ADMIN_SESSION_SECRET || process.env.ADMIN_PASSWORD;
-    if (!secret) return false;
-
-    const parts = token.split('.');
-    if (parts.length !== 2) return false;
-    const [payload, signature] = parts;
-    if (!payload || !signature) return false;
-
-    const sigBytes = base64UrlToUint8Array(signature);
-    if (!sigBytes) return false;
-
-    try {
-        const encoder = new TextEncoder();
-        const key = await crypto.subtle.importKey(
-            'raw',
-            encoder.encode(secret),
-            { name: 'HMAC', hash: 'SHA-256' },
-            false,
-            ['verify']
-        );
-
-        const isValidSig = await crypto.subtle.verify(
-            'HMAC',
-            key,
-            sigBytes as BufferSource,
-            encoder.encode(payload)
-        );
-        if (!isValidSig) return false;
-
-        const payloadBytes = base64UrlToUint8Array(payload);
-        if (!payloadBytes) return false;
-
-        const session = JSON.parse(new TextDecoder().decode(payloadBytes)) as {
-            expiresAt?: unknown;
-            nonce?: unknown;
-        };
-        return (
-            typeof session.expiresAt === 'number' &&
-            session.expiresAt > Date.now() &&
-            typeof session.nonce === 'string'
-        );
-    } catch {
-        return false;
-    }
 }
 
 function shouldSkipRateLimit(path: string, method: string): boolean {
@@ -264,7 +202,7 @@ export default async function middleware(request: NextRequest) {
 
     // --- ETAPA 1.5: PROTEÇÃO DE ROTAS ADMINISTRATIVAS NO EDGE ---
     if (pathname.startsWith('/api/admin') && pathname !== '/api/admin/login' && pathname !== '/api/admin/auth' && pathname !== '/api/admin/logout') {
-        const sessionCookie = request.cookies.get('admin_session')?.value;
+        const sessionCookie = request.cookies.get(ADMIN_SESSION_COOKIE)?.value;
         if (!(await verifyAdminSessionToken(sessionCookie))) {
             return NextResponse.json({ error: 'Não autorizado.' }, { status: 401 });
         }

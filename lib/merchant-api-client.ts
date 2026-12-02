@@ -473,6 +473,65 @@ function classifyIssueSeverity(issue: GoogleMerchantItemIssue): 'error' | 'warni
     return 'info';
 }
 
+const SEVERITY_RANK: Record<'info' | 'warning' | 'error', number> = {
+    info: 1,
+    warning: 2,
+    error: 3,
+};
+
+function extractIssueReportingContexts(
+    issue: GoogleMerchantItemIssue
+): Array<{ reportingContext: string; severity: 'error' | 'warning' | 'info' }> {
+    const baseSeverity = classifyIssueSeverity(issue);
+    const contextMap = new Map<string, 'error' | 'warning' | 'info'>();
+
+    const recordContext = (rawCtx: string | undefined, sev: 'error' | 'warning' | 'info') => {
+        const ctx = typeof rawCtx === 'string' ? rawCtx.trim() : '';
+        if (!ctx) return;
+        const prev = contextMap.get(ctx);
+        if (!prev || SEVERITY_RANK[sev] > SEVERITY_RANK[prev]) {
+            contextMap.set(ctx, sev);
+        }
+    };
+
+    const perContext =
+        typeof issue.severity === 'object' ? issue.severity?.severityPerReportingContext : undefined;
+    if (Array.isArray(perContext)) {
+        for (const entry of perContext) {
+            const rawSev = (entry?.severity || '').toUpperCase();
+            let entrySev: 'error' | 'warning' | 'info' = baseSeverity;
+            if (
+                rawSev.includes('DISAPPROVED') ||
+                rawSev === 'ERROR' ||
+                (Array.isArray(entry?.disapprovedCountries) && entry.disapprovedCountries.length > 0)
+            ) {
+                entrySev = 'error';
+            } else if (
+                rawSev.includes('DEMOTED') ||
+                rawSev === 'WARNING' ||
+                (Array.isArray(entry?.demotedCountries) && entry.demotedCountries.length > 0)
+            ) {
+                entrySev = 'warning';
+            } else if (rawSev) {
+                entrySev = 'info';
+            }
+            recordContext(entry?.reportingContext, entrySev);
+        }
+    }
+
+    recordContext(issue.reportingContext, baseSeverity);
+    recordContext(issue.type?.reportingContext, baseSeverity);
+
+    if (contextMap.size === 0) {
+        contextMap.set('GENERAL', baseSeverity);
+    }
+
+    return Array.from(contextMap.entries()).map(([reportingContext, severity]) => ({
+        reportingContext,
+        severity,
+    }));
+}
+
 export function mapGoogleProductToStatusAndIssues(
     googleProduct: GoogleMerchantProductRecord,
     localProducts: readonly LocalCatalogProductRef[],
@@ -482,7 +541,9 @@ export function mapGoogleProductToStatusAndIssues(
     issues: NormalizedMerchantIssueRow[];
     matchedLocalId: number | null;
     hasProductStatus: boolean;
+    hasCompleteItemLevelIssues: boolean;
     observedReportingContexts: string[];
+    reconcilableReportingContexts: string[];
 } {
     const offerId = (googleProduct.offerId || '').trim();
     const cleanAccountId = accountId.trim().replace(/^accounts\//, '');
@@ -492,62 +553,103 @@ export function mapGoogleProductToStatusAndIssues(
         ? googleProduct.productStatus!.destinationStatuses!
         : [];
     const hasProductStatus = Boolean(googleProduct.productStatus && hasDestinationStatuses);
-    const observedReportingContexts = Array.from(
-        new Set(
-            destinations
-                .map((dest) => (typeof dest?.reportingContext === 'string' ? dest.reportingContext.trim() : ''))
-                .filter((ctx) => ctx.length > 0 && ctx.toUpperCase() !== 'GENERAL')
-        )
+    const hasCompleteItemLevelIssues = Boolean(
+        hasProductStatus && Array.isArray(googleProduct.productStatus?.itemLevelIssues)
     );
-    const rawIssues = Array.isArray(googleProduct.productStatus?.itemLevelIssues)
+    const rawIssues = hasCompleteItemLevelIssues
         ? googleProduct.productStatus!.itemLevelIssues!
         : [];
 
     const approvalStatus = classifyApprovalStatus(destinations, rawIssues);
     const scopeKey = buildIssueScopeKey(matchedLocalId);
 
-    const normalizedIssues: NormalizedMerchantIssueRow[] = rawIssues.map((issue, index) => {
+    const normalizedIssues: NormalizedMerchantIssueRow[] = rawIssues.flatMap((issue, index) => {
         const attribute = issue.attribute || issue.type?.canonicalAttribute || null;
-        const perContext =
-            typeof issue.severity === 'object' ? issue.severity?.severityPerReportingContext : undefined;
-        const reportingContext =
-            issue.reportingContext ||
-            issue.type?.reportingContext ||
-            perContext?.[0]?.reportingContext ||
-            'SHOPPING_ADS';
-        const rawCode =
-            issue.code ||
-            issue.type?.code ||
-            [attribute || 'general', reportingContext, issue.description || `issue_${index}`]
-                .join('_')
-                .toLowerCase()
-                .replace(/[^a-z0-9_]+/g, '_')
-                .slice(0, 70);
+        const contexts = extractIssueReportingContexts(issue);
 
-        const code = matchedLocalId ? rawCode : `${rawCode}__${(offerId || 'unmatched').slice(0, 32)}`;
-        const issueKey = buildMerchantIssueKey({
-            accountId: cleanAccountId || 'default',
-            scopeKey,
-            reportingContext,
-            attribute,
-            code,
+        return contexts.map(({ reportingContext, severity }) => {
+            const rawCode =
+                issue.code ||
+                issue.type?.code ||
+                [attribute || 'general', reportingContext, issue.description || `issue_${index}`]
+                    .join('_')
+                    .toLowerCase()
+                    .replace(/[^a-z0-9_]+/g, '_')
+                    .slice(0, 70);
+
+            const code = matchedLocalId ? rawCode : `${rawCode}__${(offerId || 'unmatched').slice(0, 32)}`;
+            const issueKey = buildMerchantIssueKey({
+                accountId: cleanAccountId || 'default',
+                scopeKey,
+                reportingContext,
+                attribute,
+                code,
+            });
+
+            return {
+                produto_id: matchedLocalId,
+                scope_key: scopeKey,
+                account_id: cleanAccountId,
+                reporting_context: reportingContext,
+                issue_key: issueKey,
+                source: 'google_merchant_api' as const,
+                code,
+                severity,
+                attribute,
+                title: issue.description || `Pendência Google (${reportingContext})`,
+                detail: issue.detail || (offerId ? `Offer ID no Google: ${offerId}` : null),
+                resolution_hint: issue.resolution || issue.documentation || null,
+            };
         });
-
-        return {
-            produto_id: matchedLocalId,
-            scope_key: scopeKey,
-            account_id: cleanAccountId,
-            reporting_context: reportingContext,
-            issue_key: issueKey,
-            source: 'google_merchant_api',
-            code,
-            severity: classifyIssueSeverity(issue),
-            attribute,
-            title: issue.description || `Pendência Google (${reportingContext})`,
-            detail: issue.detail || (offerId ? `Offer ID no Google: ${offerId}` : null),
-            resolution_hint: issue.resolution || issue.documentation || null,
-        };
     });
+
+    const observedContextSet = new Set<string>();
+    for (const dest of destinations) {
+        const ctx = typeof dest?.reportingContext === 'string' ? dest.reportingContext.trim() : '';
+        if (ctx && ctx.toUpperCase() !== 'GENERAL') {
+            observedContextSet.add(ctx);
+        }
+    }
+    for (const issue of normalizedIssues) {
+        const ctx = issue.reporting_context.trim();
+        if (ctx && ctx.toUpperCase() !== 'GENERAL') {
+            observedContextSet.add(ctx);
+        }
+    }
+    const observedReportingContexts = Array.from(observedContextSet);
+
+    const reconcilableSet = new Set<string>();
+    if (hasProductStatus && hasCompleteItemLevelIssues) {
+        for (const dest of destinations) {
+            const ctx = typeof dest?.reportingContext === 'string' ? dest.reportingContext.trim() : '';
+            if (!ctx || ctx.toUpperCase() === 'GENERAL') continue;
+
+            const approved = Array.isArray(dest.approvedCountries) ? dest.approvedCountries.length : 0;
+            const pending = Array.isArray(dest.pendingCountries) ? dest.pendingCountries.length : 0;
+            const disapproved = Array.isArray(dest.disapprovedCountries) ? dest.disapprovedCountries.length : 0;
+
+            // Contexto apenas pendente sem confirmacao nao permite encerrar issues antigos.
+            if (pending > 0 && approved === 0 && disapproved === 0) {
+                continue;
+            }
+
+            if (disapproved > 0) {
+                const hasErrorForCtx = normalizedIssues.some(
+                    (i) => i.reporting_context === ctx && i.severity === 'error'
+                );
+                if (!hasErrorForCtx) {
+                    continue;
+                }
+                reconcilableSet.add(ctx);
+                continue;
+            }
+
+            if (approved > 0 && pending === 0) {
+                reconcilableSet.add(ctx);
+            }
+        }
+    }
+    const reconcilableReportingContexts = Array.from(reconcilableSet);
 
     if (matchedLocalId === null) {
         return {
@@ -555,14 +657,18 @@ export function mapGoogleProductToStatusAndIssues(
             issues: normalizedIssues,
             matchedLocalId: null,
             hasProductStatus,
+            hasCompleteItemLevelIssues,
             observedReportingContexts,
+            reconcilableReportingContexts: [],
         };
     }
 
     return {
         matchedLocalId,
         hasProductStatus,
+        hasCompleteItemLevelIssues,
         observedReportingContexts,
+        reconcilableReportingContexts,
         statusRow: {
             produto_id: matchedLocalId,
             account_id: cleanAccountId,

@@ -12,7 +12,7 @@ try {
       const regex = /"([A-Za-z0-9_]+)"\s*:\s*"([^"]+)"/g;
       let m;
       while ((m = regex.exec(varsMatch[1])) !== null) {
-        if (!process.env[m[1]]) {
+        if (m[1].startsWith("NEXT_PUBLIC_") && !process.env[m[1]]) {
           process.env[m[1]] = m[2];
         }
       }

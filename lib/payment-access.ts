@@ -5,8 +5,10 @@ import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 const TOKEN_TTL_SECONDS = 24 * 60 * 60;
 
 function signature(payload: string) {
-    const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-    if (!key) throw new Error('SUPABASE_SERVICE_ROLE_KEY é obrigatória para validar o acesso ao pagamento.');
+    const key = (process.env.PAYMENT_ACCESS_SECRET || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+    if (!key) {
+        throw new Error('PAYMENT_ACCESS_SECRET ou SUPABASE_SERVICE_ROLE_KEY é obrigatória para validar o acesso ao pagamento.');
+    }
     return createHmac('sha256', key).update(payload).digest('base64url');
 }
 
@@ -18,6 +20,7 @@ export function createPaymentAccessToken(participantId: number) {
 
 export function verifyPaymentAccessToken(participantId: number, token: string) {
     try {
+        if (typeof token !== 'string' || !token || token.length > 512) return false;
         const [encodedPayload, suppliedSignature, extra] = token.split('.');
         if (!encodedPayload || !suppliedSignature || extra) return false;
         const payload = Buffer.from(encodedPayload, 'base64url').toString();

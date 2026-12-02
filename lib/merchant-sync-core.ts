@@ -86,6 +86,7 @@ export interface GranularReconciliationScope {
 export interface ProductReconciliationObservation {
     produtoId: number | null;
     hasProductStatus: boolean;
+    hasCompleteItemLevelIssues?: boolean;
     reportingContexts: string[];
 }
 
@@ -151,6 +152,18 @@ export function buildGranularReconciliationPlan(params: {
         };
     }
 
+    const incompleteProductIds = new Set<number>();
+    for (const obs of params.observations) {
+        if (
+            typeof obs.produtoId === 'number' &&
+            Number.isSafeInteger(obs.produtoId) &&
+            obs.produtoId > 0 &&
+            (!obs.hasProductStatus || obs.hasCompleteItemLevelIssues !== true)
+        ) {
+            incompleteProductIds.add(obs.produtoId);
+        }
+    }
+
     const seenScopeKeys = new Set<string>();
     const scopes: GranularReconciliationScope[] = [];
 
@@ -159,7 +172,9 @@ export function buildGranularReconciliationPlan(params: {
             typeof obs.produtoId !== 'number' ||
             !Number.isSafeInteger(obs.produtoId) ||
             obs.produtoId <= 0 ||
-            !obs.hasProductStatus
+            !obs.hasProductStatus ||
+            obs.hasCompleteItemLevelIssues !== true ||
+            incompleteProductIds.has(obs.produtoId)
         ) {
             continue;
         }

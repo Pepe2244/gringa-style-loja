@@ -11,6 +11,11 @@
 --   3. This script DOES NOT modify produtos, shipping_policies, pedidos, or analytics_* tables,
 --      and preserves 100% of Security Hotfix 1.0 and Merchant 2.1.
 
+BEGIN;
+
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '30s';
+
 -- 1. Drop RPC functions added in Merchant 3.0 Alpha / Alpha.2 / Alpha.3
 DROP FUNCTION IF EXISTS public.cleanup_merchant_3_retention(INTEGER, INTEGER);
 DROP FUNCTION IF EXISTS public.fail_merchant_sync_job(UUID, TEXT, BIGINT, TEXT);
@@ -38,3 +43,5 @@ DROP FUNCTION IF EXISTS public.set_merchant_3_updated_at();
 
 -- 5. Reload PostgREST schema cache
 NOTIFY pgrst, 'reload schema';
+
+COMMIT;

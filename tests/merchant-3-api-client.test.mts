@@ -254,3 +254,90 @@ test('mapGoogleProductToStatusAndIssues generates distinct issue_key across repo
     assert.notEqual(acc1.issues[0].issue_key, acc2.issues[0].issue_key);
     assert.equal(acc1.statusRow?.account_id, '111111');
 });
+
+test('Hardening 1.1: mapGoogleProductToStatusAndIssues processa TODOS os contextos de severityPerReportingContext e nao presume completude sem itemLevelIssues', () => {
+    const localProducts = [{ id: 28, nome: 'Máscara Custom' }];
+
+    // 1. Issue unica com multiplos contextos em severityPerReportingContext deve emitir 1 issue por contexto
+    const multiCtx = mapGoogleProductToStatusAndIssues(
+        {
+            offerId: '28',
+            productStatus: {
+                destinationStatuses: [
+                    { reportingContext: 'SHOPPING_ADS', disapprovedCountries: ['BR'] },
+                    { reportingContext: 'FREE_LISTINGS', approvedCountries: ['BR'] },
+                    { reportingContext: 'LOCAL_INVENTORY_ADS', approvedCountries: ['BR'] },
+                ],
+                itemLevelIssues: [
+                    {
+                        code: 'shipping_policy',
+                        attribute: 'shipping',
+                        description: 'Política de frete divergente por destino',
+                        severity: {
+                            severityPerReportingContext: [
+                                { reportingContext: 'SHOPPING_ADS', severity: 'DISAPPROVED', disapprovedCountries: ['BR'] },
+                                { reportingContext: 'FREE_LISTINGS', severity: 'DEMOTED', demotedCountries: ['BR'] },
+                                { reportingContext: 'LOCAL_INVENTORY_ADS', severity: 'INFO' },
+                            ],
+                        },
+                    },
+                ],
+            },
+        },
+        localProducts,
+        '5342198765'
+    );
+
+    assert.equal(multiCtx.issues.length, 3);
+    assert.deepEqual(
+        multiCtx.issues.map((i) => ({ ctx: i.reporting_context, sev: i.severity })),
+        [
+            { ctx: 'SHOPPING_ADS', sev: 'error' },
+            { ctx: 'FREE_LISTINGS', sev: 'warning' },
+            { ctx: 'LOCAL_INVENTORY_ADS', sev: 'info' },
+        ]
+    );
+    assert.equal(new Set(multiCtx.issues.map((i) => i.issue_key)).size, 3);
+    assert.equal(multiCtx.hasCompleteItemLevelIssues, true);
+    assert.deepEqual(
+        multiCtx.reconcilableReportingContexts.sort(),
+        ['FREE_LISTINGS', 'LOCAL_INVENTORY_ADS', 'SHOPPING_ADS']
+    );
+
+    // 2. destinationStatuses presente sem itemLevelIssues nao pode presumir completude nem liberar reconciliacao
+    const missingIssuesArray = mapGoogleProductToStatusAndIssues(
+        {
+            offerId: '28',
+            productStatus: {
+                destinationStatuses: [
+                    { reportingContext: 'SHOPPING_ADS', approvedCountries: ['BR'] },
+                    { reportingContext: 'FREE_LISTINGS', approvedCountries: ['BR'] },
+                ],
+            },
+        },
+        localProducts,
+        '5342198765'
+    );
+
+    assert.equal(missingIssuesArray.hasProductStatus, true);
+    assert.equal(missingIssuesArray.hasCompleteItemLevelIssues, false);
+    assert.deepEqual(missingIssuesArray.reconcilableReportingContexts, []);
+
+    // 3. Disapproved sem issue correspondente nem pending nao liberam reconciliacao destrutiva
+    const inconsistentDisapproved = mapGoogleProductToStatusAndIssues(
+        {
+            offerId: '28',
+            productStatus: {
+                destinationStatuses: [
+                    { reportingContext: 'SHOPPING_ADS', disapprovedCountries: ['BR'] },
+                    { reportingContext: 'FREE_LISTINGS', pendingCountries: ['BR'] },
+                    { reportingContext: 'LOCAL_INVENTORY_ADS', approvedCountries: ['BR'] },
+                ],
+                itemLevelIssues: [],
+            },
+        },
+        localProducts,
+        '5342198765'
+    );
+    assert.deepEqual(inconsistentDisapproved.reconcilableReportingContexts, ['LOCAL_INVENTORY_ADS']);
+});

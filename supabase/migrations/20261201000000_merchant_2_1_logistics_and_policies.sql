@@ -16,8 +16,8 @@ CREATE TABLE IF NOT EXISTS public.shipping_policies (
     regional_rates JSONB NOT NULL DEFAULT '[]'::jsonb,
     notes TEXT,
     active BOOLEAN NOT NULL DEFAULT true,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now()),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT timezone('utc'::text, now())
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- 2. Idempotent CHECK constraints on public.shipping_policies
@@ -67,9 +67,10 @@ END $$;
 -- 3. updated_at trigger on public.shipping_policies
 CREATE OR REPLACE FUNCTION public.set_shipping_policies_updated_at() RETURNS trigger
 LANGUAGE plpgsql
+SET search_path = public, pg_temp
 AS $$
 BEGIN
-    NEW.updated_at = timezone('utc'::text, now());
+    NEW.updated_at = now();
     RETURN NEW;
 END;
 $$;
@@ -84,6 +85,8 @@ CREATE TRIGGER trg_shipping_policies_updated_at
 ALTER TABLE public.shipping_policies ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.shipping_policies FROM PUBLIC, anon, authenticated;
 GRANT ALL ON public.shipping_policies TO service_role;
+REVOKE ALL ON FUNCTION public.set_shipping_policies_updated_at() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.set_shipping_policies_updated_at() TO service_role;
 
 -- 5. Idempotent seed for the 6 shipping policy groups
 WITH base_regions AS (

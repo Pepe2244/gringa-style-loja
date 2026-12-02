@@ -90,6 +90,10 @@ async function main() {
         'postgres',
         "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r';"
     );
+    const preAlpha3TableCount = execPsql(
+        'postgres',
+        "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname NOT IN ('merchant_integrations', 'merchant_sync_jobs', 'merchant_product_status', 'merchant_issues', 'audit_logs');"
+    );
 
     const disposableDb = `merchant_alpha3_verify_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
     const results = [];
@@ -192,7 +196,7 @@ async function main() {
         // Forca expiracao do lease
         execPsql(
             disposableDb,
-            `UPDATE public.merchant_sync_jobs SET lease_expires_at = timezone('utc'::text, clock_timestamp()) - interval '5 seconds' WHERE id = '${job1Id}';`
+            `UPDATE public.merchant_sync_jobs SET lease_expires_at = clock_timestamp() - interval '5 seconds' WHERE id = '${job1Id}';`
         );
         const failExpiredRes = parseJsonResult(
             execPsql(
@@ -226,7 +230,7 @@ async function main() {
         assert.equal(job1StateAfterRecover, 'queued');
         execPsql(
             disposableDb,
-            `UPDATE public.merchant_sync_jobs SET next_run_at = timezone('utc'::text, clock_timestamp()) - interval '1 second' WHERE id = '${job1Id}';`
+            `UPDATE public.merchant_sync_jobs SET next_run_at = clock_timestamp() - interval '1 second' WHERE id = '${job1Id}';`
         );
         const claimB2 = parseJsonResult(
             execPsql(
@@ -644,20 +648,127 @@ async function main() {
             disposableDb,
             "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r';"
         );
-        assert.equal(tablesAfterRollback, mainTableCountBefore, 'Rollback deve restaurar exatamente a contagem anterior de tabelas');
+        assert.equal(tablesAfterRollback, preAlpha3TableCount, 'Rollback deve restaurar exatamente a contagem pre-Alpha.3 de tabelas');
         execPsql(disposableDb, migrationSql);
         const tablesAfterReapply = execPsql(
             disposableDb,
             "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r';"
         );
-        assert.equal(Number(tablesAfterReapply), Number(mainTableCountBefore) + 5);
+        assert.equal(Number(tablesAfterReapply), Number(preAlpha3TableCount) + 5);
         results.push({ id: 15, name: 'Rollback em ambiente isolado e reaplicacao limpa', status: 'PASS' });
+
+        // Cenario 17: Integridade temporal de leases entre UTC e America/Sao_Paulo (sem deslocamento de +/-3h)
+        const tzJobId = execPsql(
+            disposableDb,
+            `
+            SET TIME ZONE 'America/Sao_Paulo';
+            INSERT INTO public.merchant_sync_jobs (provider, job_type, idempotency_key, status, max_attempts)
+            VALUES ('google_merchant', 'readonly_pull', 'alpha3:test:tz-sp-utc', 'queued', 3)
+            RETURNING id;
+            `
+        );
+        const tzClaim = parseJsonResult(
+            execPsql(
+                disposableDb,
+                `
+                SET TIME ZONE 'America/Sao_Paulo';
+                SELECT row_to_json(j) FROM public.claim_merchant_sync_job('google_merchant', 'readonly_pull', 'worker-tz-sp', 120) AS j;
+                `
+            )
+        );
+        assert.equal(tzClaim.id, tzJobId);
+        const tzLeaseDeltaSecs = Number(
+            execPsql(
+                disposableDb,
+                `
+                SET TIME ZONE 'UTC';
+                SELECT ROUND(EXTRACT(EPOCH FROM (lease_expires_at - locked_at)))::integer
+                FROM public.merchant_sync_jobs
+                WHERE id = '${tzJobId}';
+                `
+            )
+        );
+        assert.equal(tzLeaseDeltaSecs, 120, 'lease_expires_at - locked_at deve ser exatamente 120s mesmo com claim em America/Sao_Paulo');
+
+        // Renova em UTC e valida que a lease nao foi tratada como expirada em Sao Paulo nem deslocada em +/-3h
+        const tzRenewUtc = execPsql(
+            disposableDb,
+            `
+            SET TIME ZONE 'UTC';
+            SELECT public.renew_merchant_sync_lease('${tzJobId}', 'worker-tz-sp', ${tzClaim.fencing_token}, 180);
+            `
+        );
+        assert.equal(lastNonEmptyLine(tzRenewUtc), 't');
+
+        const tzRenewDeltaAfterUtc = Number(
+            execPsql(
+                disposableDb,
+                `
+                SET TIME ZONE 'America/Sao_Paulo';
+                SELECT ROUND(EXTRACT(EPOCH FROM (lease_expires_at - clock_timestamp())))::integer
+                FROM public.merchant_sync_jobs
+                WHERE id = '${tzJobId}';
+                `
+            )
+        );
+        assert.ok(
+            tzRenewDeltaAfterUtc >= 165 && tzRenewDeltaAfterUtc <= 185,
+            `Lease renovada em UTC e lida em America/Sao_Paulo deve expirar em ~180s (observado: ${tzRenewDeltaAfterUtc}s)`
+        );
+
+        const tzFailExpiredCheck = parseJsonResult(
+            execPsql(
+                disposableDb,
+                `
+                SET TIME ZONE 'America/Sao_Paulo';
+                SELECT public.fail_merchant_sync_job('${tzJobId}', 'worker-tz-sp', ${tzClaim.fencing_token}, 'Erro em SP');
+                `
+            )
+        );
+        assert.equal(tzFailExpiredCheck.updated, true);
+        assert.equal(tzFailExpiredCheck.next_status, 'queued');
+        results.push({ id: 17, name: 'Horarios e leases corretos em UTC e America/Sao_Paulo (zero drift +/-3h)', status: 'PASS' });
+
+        // Cenario 18: Confirmacao de ausencia de timezone('utc', ...) em funcoes e defaults TIMESTAMPTZ Alpha.3
+        const tzCleanDefCheck = parseJsonResult(
+            execPsql(
+                disposableDb,
+                `
+                SELECT jsonb_build_object(
+                    'bad_proc_defs', (
+                        SELECT count(*) FROM pg_proc p
+                        JOIN pg_namespace n ON n.oid = p.pronamespace
+                        WHERE n.nspname = 'public'
+                          AND p.proname IN (
+                              'set_merchant_3_updated_at',
+                              'claim_merchant_sync_job',
+                              'renew_merchant_sync_lease',
+                              'commit_merchant_readonly_sync_result',
+                              'fail_merchant_sync_job',
+                              'cleanup_merchant_3_retention'
+                          )
+                          AND pg_get_functiondef(p.oid) ~* 'timezone\\(''utc'''
+                    ),
+                    'bad_col_defaults', (
+                        SELECT count(*) FROM information_schema.columns
+                        WHERE table_schema = 'public'
+                          AND table_name IN ('merchant_integrations', 'merchant_sync_jobs', 'merchant_product_status', 'merchant_issues', 'audit_logs')
+                          AND data_type = 'timestamp with time zone'
+                          AND column_default ~* 'timezone\\(''utc'''
+                    )
+                );
+                `
+            )
+        );
+        assert.equal(tzCleanDefCheck.bad_proc_defs, 0);
+        assert.equal(tzCleanDefCheck.bad_col_defaults, 0);
+        results.push({ id: 18, name: 'Zero conversoes timezone(utc, ...) em TIMESTAMPTZ nas funcoes e defaults Alpha.3', status: 'PASS' });
 
         results.sort((a, b) => a.id - b.id);
         for (const row of results) {
             console.log(`  [PASS] Cenario ${String(row.id).padStart(2, '0')}: ${row.name}`);
         }
-        assert.equal(results.length, 16, 'Todos os 16 cenarios obrigatorios devem ser executados');
+        assert.equal(results.length, 18, 'Todos os 18 cenarios obrigatorios devem ser executados');
     } finally {
         try {
             execPsql('postgres', `DROP DATABASE IF EXISTS ${disposableDb} WITH (FORCE);`);
@@ -677,7 +788,7 @@ async function main() {
         mainTableCountBefore,
         'Banco local principal postgres nao pode sofrer qualquer alteracao'
     );
-    console.log(`[Alpha.3 Verify] Banco principal 'postgres' preservado intacto (${mainTableCountAfter} tabelas). 16/16 cenarios PASS.\n`);
+    console.log(`[Alpha.3 Verify] Banco principal 'postgres' preservado intacto (${mainTableCountAfter} tabelas). 18/18 cenarios PASS.\n`);
 }
 
 main().catch((err) => {

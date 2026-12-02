@@ -41,6 +41,11 @@ yarn-error.log*
 .env.production*
 !.env.example
 
+# wrangler local secrets
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+
 # vercel
 .vercel
 
