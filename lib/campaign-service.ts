@@ -10,11 +10,29 @@ import type { Campaign } from '@/types';
 const getCachedRawCampaign = unstable_cache(
     async (): Promise<Campaign | null> => {
         try {
-            const { data: config, error: configError } = await supabase
-                .from('configuracoes_site')
+            let { data: config, error: configError } = await supabase
+                .from('configuracoes_site_publica')
                 .select('campanha_ativa_id')
                 .limit(1)
                 .maybeSingle();
+
+            if (configError) {
+                const msg = `${configError.message ?? ''} ${configError.details ?? ''}`.toLowerCase();
+                if (
+                    configError.code === '42P01' ||
+                    configError.code === 'PGRST205' ||
+                    msg.includes('does not exist') ||
+                    msg.includes('schema cache')
+                ) {
+                    const fallback = await supabase
+                        .from('configuracoes_site')
+                        .select('campanha_ativa_id')
+                        .limit(1)
+                        .maybeSingle();
+                    config = fallback.data;
+                    configError = fallback.error;
+                }
+            }
 
             if (configError || !config || !config.campanha_ativa_id) {
                 return null;

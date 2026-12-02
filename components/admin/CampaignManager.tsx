@@ -5,7 +5,7 @@ import Image from 'next/image';
 import { supabase } from '@/lib/supabase';
 import { Plus, Calendar, Tag, Search, Trash2 } from 'lucide-react';
 import { getProxiedImageUrl } from '@/utils/imageUrl';
-import { deleteCampaign, saveCampaign, setActiveCampaign } from '@/app/actions/admin-data';
+import { deleteCampaign, getActiveCampaignConfig, saveCampaign, setActiveCampaign } from '@/app/actions/admin-data';
 import { Campaign } from '@/types';
 
 interface ProductOption {
@@ -92,11 +92,12 @@ export default function CampaignManager() {
     const [nowMs, setNowMs] = useState<number | null>(null);
 
     const fetchCampaigns = async () => {
-        const { data: config, error: configError } = await supabase.from('configuracoes_site').select('campanha_ativa_id').limit(1).maybeSingle();
-        if (configError) {
-            console.error('Erro ao buscar configurações:', configError);
+        const configRes = await getActiveCampaignConfig();
+        if (configRes.success) {
+            setActiveCampaignId(configRes.data);
+        } else {
+            console.error('Erro ao buscar configurações:', configRes.error);
         }
-        if (config) setActiveCampaignId(config.campanha_ativa_id);
 
         const { data, error } = await supabase.from('campanhas').select('*').order('created_at', { ascending: false });
         if (error) {

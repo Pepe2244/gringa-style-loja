@@ -26,7 +26,8 @@ export async function POST(request: NextRequest) {
         const supabase = createSupabaseAdminClient();
 
         // Upsert por endpoint para garantir idempotência e evitar duplicações
-        const { error } = await supabase
+        // Tenta primeiro colunas diretas (auth/p256dh) e faz fallback para keys jsonb (schema de produção)
+        let { error } = await supabase
             .from('push_subscriptions')
             .upsert(
                 {
@@ -37,6 +38,28 @@ export async function POST(request: NextRequest) {
                 },
                 { onConflict: 'endpoint' }
             );
+
+        if (error) {
+            const msg = `${error.message ?? ''} ${error.details ?? ''}`.toLowerCase();
+            if (
+                error.code === '42703' ||
+                error.code === 'PGRST204' ||
+                msg.includes('does not exist') ||
+                msg.includes('schema cache')
+            ) {
+                const fallback = await (supabase as any)
+                    .from('push_subscriptions')
+                    .upsert(
+                        {
+                            endpoint,
+                            keys: { auth, p256dh },
+                            user_agent: userAgent,
+                        },
+                        { onConflict: 'endpoint' }
+                    );
+                error = fallback.error;
+            }
+        }
 
         if (error) {
             console.error('[Push Subscribe] Erro ao salvar inscrição no Supabase:', error);

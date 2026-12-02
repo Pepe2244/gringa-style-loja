@@ -58,8 +58,9 @@ export interface CreateOrderInput {
 /**
  * Incrementa com segurança o contador de utilizações de um cupom
  * quando um pedido é concluído/encaminhado ao checkout.
+ * Função estritamente interna ao servidor (não exposta como Server Action pública).
  */
-export async function incrementCouponUsage(couponCode: string) {
+async function incrementCouponUsageInternal(couponCode: string) {
     if (!couponCode || typeof couponCode !== 'string') {
         return { success: false, error: 'Código inválido.' };
     }
@@ -80,9 +81,10 @@ export async function incrementCouponUsage(couponCode: string) {
         }
 
         // Fallback direto caso a RPC ainda não esteja disponível no banco
+        // Compatível tanto com schema de produção (usos_atuais, limite_uso) quanto schema consolidado
         const { data: coupon, error } = await client
             .from('cupons')
-            .select('id, quantidade_usos, usos_atuais, limite_uso, limite_usos, ativo, data_validade')
+            .select('id, usos_atuais, limite_uso, ativo, data_validade')
             .eq('codigo', cleanCode)
             .maybeSingle();
 
@@ -101,8 +103,8 @@ export async function incrementCouponUsage(couponCode: string) {
             }
         }
 
-        const usageLimit = coupon.limite_uso ?? coupon.limite_usos ?? null;
-        const currentUses = coupon.usos_atuais ?? coupon.quantidade_usos ?? 0;
+        const usageLimit = (coupon as any).limite_uso ?? (coupon as any).limite_usos ?? null;
+        const currentUses = (coupon as any).usos_atuais ?? (coupon as any).quantidade_usos ?? 0;
 
         if (usageLimit !== null && usageLimit > 0 && currentUses >= usageLimit) {
             return { success: false, error: 'Limite de utilização do cupom atingido.' };
@@ -114,7 +116,6 @@ export async function incrementCouponUsage(couponCode: string) {
             .from('cupons')
             .update({
                 usos_atuais: nextCount,
-                quantidade_usos: nextCount,
             })
             .eq('id', coupon.id);
 
@@ -335,7 +336,7 @@ export async function createOrderRecord(input: CreateOrderInput): Promise<{ succ
 
         // Se houver cupom aplicado, incrementa seu contador no banco
         if (cleanCouponCode) {
-            const incResult = await incrementCouponUsage(cleanCouponCode);
+            const incResult = await incrementCouponUsageInternal(cleanCouponCode);
             if (!incResult.success) {
                 console.error('[Checkout] Falha ao registrar uso de cupom:', {
                     codigoPedido,

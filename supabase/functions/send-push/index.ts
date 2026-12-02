@@ -7,6 +7,22 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 
+async function constantTimeEqual(a: string, b: string): Promise<boolean> {
+  if (!a || !b) return false;
+  const encoder = new TextEncoder();
+  const [hashA, hashB] = await Promise.all([
+    crypto.subtle.digest('SHA-256', encoder.encode(a)),
+    crypto.subtle.digest('SHA-256', encoder.encode(b)),
+  ]);
+  const bytesA = new Uint8Array(hashA);
+  const bytesB = new Uint8Array(hashB);
+  let diff = 0;
+  for (let i = 0; i < bytesA.length; i++) {
+    diff |= bytesA[i] ^ bytesB[i];
+  }
+  return diff === 0;
+}
+
 serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
 
@@ -17,8 +33,11 @@ serve(async (req) => {
     const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
     const expectedSecret = Deno.env.get('PUSH_WEBHOOK_SECRET') ?? '';
 
-    const isServiceRole = serviceKey && authHeader.replace(/^Bearer\s+/i, '') === serviceKey;
-    const isWebhookSecretValid = expectedSecret && secretHeader === expectedSecret;
+    const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+    const [isServiceRole, isWebhookSecretValid] = await Promise.all([
+      serviceKey ? constantTimeEqual(bearerToken, serviceKey) : Promise.resolve(false),
+      expectedSecret ? constantTimeEqual(secretHeader.trim(), expectedSecret) : Promise.resolve(false),
+    ]);
 
     if (!isServiceRole && !isWebhookSecretValid) {
       return new Response(JSON.stringify({ error: 'Não autorizado.' }), {
@@ -62,11 +81,16 @@ serve(async (req) => {
     for (let i = 0; i < allSubs.length; i += BATCH_SIZE) {
       const batch = allSubs.slice(i, i + BATCH_SIZE)
       const batchResults = await Promise.all(batch.map(async (sub) => {
+        const subAuth = sub.auth ?? sub.keys?.auth;
+        const subP256dh = sub.p256dh ?? sub.keys?.p256dh;
+        if (!sub.endpoint || !subAuth || !subP256dh) {
+          return { success: false, error: 'Inscrição push sem chaves válidas.' };
+        }
         const pushConfig = {
           endpoint: sub.endpoint,
           keys: {
-            auth: sub.auth,
-            p256dh: sub.p256dh
+            auth: subAuth,
+            p256dh: subP256dh
           }
         }
 
@@ -97,7 +121,7 @@ serve(async (req) => {
     const failureCount = results.length - successCount
     const finalStatus = (allSubs.length === 0 || successCount > 0) ? 'enviada' : 'falha'
 
-    await supabaseAdmin
+    const { error: queueUpdateError } = await supabaseAdmin
       .from('notificacoes_push_queue')
       .update({ 
         status: finalStatus,
@@ -105,6 +129,13 @@ serve(async (req) => {
         erro_log: failureCount > 0 ? JSON.stringify(results.filter(r => !r.success)) : null
       })
       .eq('id', record.id)
+
+    if (queueUpdateError) {
+      await supabaseAdmin
+        .from('notificacoes_push_queue')
+        .update({ status: finalStatus })
+        .eq('id', record.id)
+    }
 
     return new Response(JSON.stringify({ 
       status: 'processado', 

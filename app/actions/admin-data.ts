@@ -1327,6 +1327,18 @@ export async function deleteCampaign(id: number) {
     });
 }
 
+export async function getActiveCampaignConfig() {
+    return runAdmin(async (client) => {
+        const { data, error } = await client
+            .from('configuracoes_site')
+            .select('campanha_ativa_id')
+            .limit(1)
+            .maybeSingle();
+        if (error) throw error;
+        return data?.campanha_ativa_id ?? null;
+    });
+}
+
 export async function setActiveCampaign(id: number | null) {
     return runAdmin(async (client) => {
         if (id !== null) positiveId(id);
