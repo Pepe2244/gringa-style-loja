@@ -15,10 +15,14 @@ jobs:
       SUPABASE_SERVICE_ROLE_KEY: ci-placeholder-service-role-key
       ADMIN_PASSWORD: ci-placeholder-admin-password
       ADMIN_SESSION_SECRET: ci-placeholder-admin-session-secret
+      PAYMENT_ACCESS_SECRET: ci-placeholder-payment-access-secret
       R2_ACCESS_KEY_ID: ci-placeholder-r2-access-key
       R2_SECRET_ACCESS_KEY: ci-placeholder-r2-secret-key
       SUPERFRETE_TOKEN: ci-placeholder-superfrete-token
       CRON_SECRET: ci-placeholder-cron-secret
+      GOOGLE_SA_PRIVATE_KEY: ci-placeholder-google-sa-private-key
+      GA4_MP_API_SECRET: ci-placeholder-ga4-api-secret
+      GEMINI_API_KEY: ci-placeholder-gemini-api-key
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
