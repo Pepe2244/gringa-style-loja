@@ -13,9 +13,11 @@ import {
     type MerchantSyncMode,
 } from './merchant-api-client.ts';
 import {
-    evaluateIssueReconciliationEligibility,
+    buildGranularReconciliationPlan,
     isMerchant3AlphaFeatureEnabled,
     sanitizeAuditState,
+    type GranularReconciliationScope,
+    type ProductReconciliationObservation,
 } from './merchant-sync-core.ts';
 
 export interface SyncDbError {
@@ -72,7 +74,7 @@ export interface MerchantSyncPersistenceAdapter {
         p_account_id: string;
         p_statuses: unknown[];
         p_issues: unknown[];
-        p_allow_issue_reconciliation: boolean;
+        p_reconciliation_scopes: GranularReconciliationScope[];
         p_result_summary: Record<string, unknown>;
     }): Promise<{
         data: {
@@ -81,6 +83,7 @@ export interface MerchantSyncPersistenceAdapter {
             statuses_upserted?: number;
             issues_upserted?: number;
             issues_resolved?: number;
+            reconciliation_scopes_applied?: number;
             fencing_token?: number;
         } | null;
         error: SyncDbError | null;
@@ -123,6 +126,7 @@ export interface RunMerchantReadOnlySyncResult {
     openIssuesSynced: number;
     issuesResolved: number;
     reconciliationApplied: boolean;
+    reconciliationScopesCount: number;
     reconciliationReason: string;
     dataSourcesFound: number;
     message: string;
@@ -245,6 +249,7 @@ export async function executeMerchantReadOnlySync(
             openIssuesSynced: 0,
             issuesResolved: 0,
             reconciliationApplied: false,
+            reconciliationScopesCount: 0,
             reconciliationReason: 'Lock ativo ou aguardando backoff.',
             dataSourcesFound: 0,
             message: 'Já existe uma sincronização em andamento ou aguardando janela de retry.',
@@ -301,6 +306,7 @@ export async function executeMerchantReadOnlySync(
                 openIssuesSynced: 0,
                 issuesResolved: 0,
                 reconciliationApplied: false,
+                reconciliationScopesCount: 0,
                 reconciliationReason: 'Lease ou fencing token expirado antes do commit.',
                 dataSourcesFound: dataSources.length,
                 message: 'Execução abortada sem gravar dados: este worker perdeu a propriedade da lease para uma execução mais recente.',
@@ -310,6 +316,7 @@ export async function executeMerchantReadOnlySync(
         const localProducts = localProductsRes.data || [];
         const statusRowsToUpsert: unknown[] = [];
         const issuesToUpsert: unknown[] = [];
+        const observations: ProductReconciliationObservation[] = [];
         const seenIssueKeys = new Set<string>();
         let unmatchedGoogleProducts = 0;
 
@@ -317,6 +324,11 @@ export async function executeMerchantReadOnlySync(
             const mapped = mapGoogleProductToStatusAndIssues(googleProduct, localProducts, accountId);
             if (mapped.statusRow) {
                 statusRowsToUpsert.push(mapped.statusRow);
+                observations.push({
+                    produtoId: mapped.matchedLocalId,
+                    hasProductStatus: mapped.hasProductStatus,
+                    reportingContexts: mapped.observedReportingContexts,
+                });
             } else {
                 unmatchedGoogleProducts += 1;
             }
@@ -328,14 +340,15 @@ export async function executeMerchantReadOnlySync(
             }
         }
 
-        const reconciliationDecision = evaluateIssueReconciliationEligibility({
+        const reconciliationPlan = buildGranularReconciliationPlan({
+            hasApiErrors: false,
             paginationComplete: productsResult.complete,
             truncatedByMaxPages: productsResult.truncatedByMaxPages,
-            googleProductsCount: productsResult.products.length,
-            matchedLocalProductsCount: statusRowsToUpsert.length,
-            localActiveProductsCount: localProducts.length,
             currentAccountId: accountId,
             previousAccountId: integration.last_synced_account_id ?? null,
+            googleProductsCount: productsResult.products.length,
+            localActiveProductsCount: localProducts.length,
+            observations,
         });
 
         const resultSummary = {
@@ -347,8 +360,9 @@ export async function executeMerchantReadOnlySync(
             matchedLocalProducts: statusRowsToUpsert.length,
             unmatchedGoogleProducts,
             openIssuesSynced: issuesToUpsert.length,
-            reconciliationEligible: reconciliationDecision.allowReconciliation,
-            reconciliationReason: reconciliationDecision.reason,
+            reconciliationEligible: reconciliationPlan.eligible,
+            reconciliationScopesCount: reconciliationPlan.scopes.length,
+            reconciliationReason: reconciliationPlan.reason,
             dataSourcesFound: dataSources.length,
             syncMode: enforcedSyncMode,
         };
@@ -360,7 +374,7 @@ export async function executeMerchantReadOnlySync(
             p_account_id: accountId,
             p_statuses: statusRowsToUpsert,
             p_issues: issuesToUpsert,
-            p_allow_issue_reconciliation: reconciliationDecision.allowReconciliation,
+            p_reconciliation_scopes: reconciliationPlan.scopes,
             p_result_summary: resultSummary,
         });
 
@@ -379,6 +393,7 @@ export async function executeMerchantReadOnlySync(
                 openIssuesSynced: 0,
                 issuesResolved: 0,
                 reconciliationApplied: false,
+                reconciliationScopesCount: 0,
                 reconciliationReason: commitRes.data?.reason || 'FENCING_TOKEN_OR_LEASE_LOST',
                 dataSourcesFound: dataSources.length,
                 message: 'Commit rejeitado pelo banco: fencing token obsoleto ou lease perdida para outro worker.',
@@ -409,8 +424,9 @@ export async function executeMerchantReadOnlySync(
             unmatchedGoogleProducts,
             openIssuesSynced: issuesToUpsert.length,
             issuesResolved,
-            reconciliationApplied: reconciliationDecision.allowReconciliation,
-            reconciliationReason: reconciliationDecision.reason,
+            reconciliationApplied: reconciliationPlan.scopes.length > 0,
+            reconciliationScopesCount: reconciliationPlan.scopes.length,
+            reconciliationReason: reconciliationPlan.reason,
             dataSourcesFound: dataSources.length,
             message: `Consulta somente leitura concluída (token #${fencingToken}): ${productsResult.products.length} produto(s) no Google, ${statusRowsToUpsert.length} associado(s) ao catálogo local.`,
         };

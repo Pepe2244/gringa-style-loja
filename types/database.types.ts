@@ -1097,7 +1097,7 @@ export interface Database {
                     p_account_id: string
                     p_statuses: Json
                     p_issues: Json
-                    p_allow_issue_reconciliation: boolean
+                    p_reconciliation_scopes: Json
                     p_result_summary: Json
                 }
                 Returns: Record<string, unknown>

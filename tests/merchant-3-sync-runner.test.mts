@@ -250,11 +250,11 @@ test('database persistence error in commitSyncResult never returns succeeded and
 });
 
 test('empty API response, unmatched items and account change disable issue reconciliation in commitSyncResult', async () => {
-    const capturedFlags: boolean[] = [];
+    const capturedScopesCount: number[] = [];
 
     const adapter = createBaseAdapter({
         async commitSyncResult(params) {
-            capturedFlags.push(params.p_allow_issue_reconciliation);
+            capturedScopesCount.push(params.p_reconciliation_scopes.length);
             return { data: { committed: true, issues_resolved: 0 }, error: null };
         },
     });
@@ -307,7 +307,7 @@ test('empty API response, unmatched items and account change disable issue recon
             };
         },
         async commitSyncResult(params) {
-            capturedFlags.push(params.p_allow_issue_reconciliation);
+            capturedScopesCount.push(params.p_reconciliation_scopes.length);
             return { data: { committed: true, issues_resolved: 0 }, error: null };
         },
     });
@@ -318,7 +318,16 @@ test('empty API response, unmatched items and account change disable issue recon
         {
             ...baseDeps,
             fetchProducts: async () => ({
-                products: [{ offerId: '28' }, { offerId: '35' }],
+                products: [
+                    {
+                        offerId: '28',
+                        productStatus: { destinationStatuses: [{ reportingContext: 'SHOPPING_ADS', approvedCountries: ['BR'] }] },
+                    },
+                    {
+                        offerId: '35',
+                        productStatus: { destinationStatuses: [{ reportingContext: 'SHOPPING_ADS', approvedCountries: ['BR'] }] },
+                    },
+                ],
                 pagesFetched: 1,
                 complete: true,
                 truncatedByMaxPages: false,
@@ -326,5 +335,69 @@ test('empty API response, unmatched items and account change disable issue recon
         }
     );
     assert.equal(switchRes.reconciliationApplied, false);
-    assert.deepEqual(capturedFlags, [false, false, false]);
+    assert.deepEqual(capturedScopesCount, [0, 0, 0]);
+});
+
+test('Alpha.3 executeMerchantReadOnlySync emits granular reconciliation scopes only for observed mapped (product, context) pairs', async () => {
+    let sentScopes: unknown[] = [];
+
+    const adapter = createBaseAdapter({
+        async commitSyncResult(params) {
+            sentScopes = params.p_reconciliation_scopes;
+            return {
+                data: {
+                    committed: true,
+                    statuses_upserted: 1,
+                    issues_upserted: 0,
+                    issues_resolved: 1,
+                    reconciliation_scopes_applied: params.p_reconciliation_scopes.length,
+                    fencing_token: params.p_fencing_token,
+                },
+                error: null,
+            };
+        },
+    });
+
+    const res = await executeMerchantReadOnlySync(
+        adapter,
+        { actor: 'admin', trigger: 'admin_manual', leaseOwner: 'worker-granular' },
+        {
+            ...baseDeps,
+            fetchProducts: async () => ({
+                products: [
+                    {
+                        offerId: '28',
+                        productStatus: {
+                            destinationStatuses: [
+                                { reportingContext: 'SHOPPING_ADS', approvedCountries: ['BR'] },
+                            ],
+                        },
+                    },
+                    {
+                        offerId: '999999',
+                        productStatus: {
+                            destinationStatuses: [
+                                { reportingContext: 'FREE_LISTINGS', approvedCountries: ['BR'] },
+                            ],
+                        },
+                    },
+                ],
+                pagesFetched: 1,
+                complete: true,
+                truncatedByMaxPages: false,
+            }),
+        }
+    );
+
+    assert.equal(res.status, 'succeeded');
+    assert.equal(res.reconciliationApplied, true);
+    assert.equal(res.reconciliationScopesCount, 1);
+    assert.deepEqual(sentScopes, [
+        {
+            account_id: '5342198765',
+            scope_key: '28',
+            produto_id: 28,
+            reporting_context: 'SHOPPING_ADS',
+        },
+    ]);
 });

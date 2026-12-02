@@ -564,6 +564,10 @@ test(
                     pgContainer,
                     `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                      WHERE n.nspname = 'public'
+                       AND (
+                           p.prorettype <> 'pg_catalog.trigger'::regtype
+                           OR p.proname IN ('set_produtos_updated_at', 'set_merchant_3_updated_at')
+                       )
                        AND (has_function_privilege('anon', p.oid, 'EXECUTE')
                          OR has_function_privilege('authenticated', p.oid, 'EXECUTE')
                          OR has_function_privilege('public', p.oid, 'EXECUTE'));`

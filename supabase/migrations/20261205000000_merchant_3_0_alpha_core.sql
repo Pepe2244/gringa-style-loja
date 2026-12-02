@@ -1,18 +1,20 @@
 -- Migration: 20261205000000_merchant_3_0_alpha_core.sql
--- Description: Additive & idempotent foundation for Merchant Center 3.0 Alpha / Alpha.2.
+-- Description: Additive & idempotent foundation for Merchant Center 3.0 Alpha / Alpha.3.
 --              Includes monotonic fencing tokens, atomic concurrency lock, lease renewal &
---              recovery, exponential backoff, transactional persistence RPC protecting
---              merchant_product_status / merchant_issues / merchant_integrations / merchant_sync_jobs,
---              NULL-safe multi-context uniqueness in merchant_issues, audit_logs, strict
---              service_role-only RLS, and retention cleanup RPC.
--- Note: Preserves 100% of existing Merchant 2.0 and 2.1 tables and columns.
+--              recovery, exponential backoff, post-lock clock_timestamp() expiration checks in
+--              claim/renew/commit/fail, granular per-(account, produto_id, scope_key, reporting_context)
+--              issue reconciliation, NULL-safe multi-context uniqueness in merchant_issues,
+--              audit_logs, strict service_role-only RLS + internal backend guards (42501),
+--              safe search_path = public, pg_temp, and retention cleanup RPC.
+-- Note: Preserves 100% of existing Security Hotfix 1.0, Merchant 2.0, and Merchant 2.1 protections.
 
 -- 1. Shared updated_at trigger helper & monotonic fencing sequence
 CREATE OR REPLACE FUNCTION public.set_merchant_3_updated_at() RETURNS trigger
 LANGUAGE plpgsql
+SET search_path = public, pg_temp
 AS $$
 BEGIN
-    NEW.updated_at = timezone('utc'::text, now());
+    NEW.updated_at = timezone('utc'::text, clock_timestamp());
     RETURN NEW;
 END;
 $$;
@@ -122,7 +124,7 @@ CREATE TRIGGER trg_merchant_sync_jobs_updated_at
     FOR EACH ROW
     EXECUTE FUNCTION public.set_merchant_3_updated_at();
 
--- 4. Atomic claim RPC with lease recovery, monotonic fencing token, and exponential backoff
+-- 4. Atomic claim RPC with lease recovery, monotonic fencing token, post-lock clock_timestamp() and exponential backoff
 CREATE OR REPLACE FUNCTION public.claim_merchant_sync_job(
     p_provider TEXT,
     p_job_type TEXT,
@@ -131,17 +133,42 @@ CREATE OR REPLACE FUNCTION public.claim_merchant_sync_job(
 ) RETURNS SETOF public.merchant_sync_jobs
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $$
 DECLARE
-    v_now TIMESTAMPTZ := timezone('utc'::text, now());
+    v_raw_claims TEXT;
+    v_jwt_role TEXT;
+    v_pg_role TEXT;
+    v_now TIMESTAMPTZ;
     v_lease_secs INTEGER := GREATEST(30, LEAST(900, COALESCE(p_lease_seconds, 120)));
     v_candidate_id UUID;
     v_next_token BIGINT;
 BEGIN
-    PERFORM pg_advisory_xact_lock(hashtext(p_provider || ':' || p_job_type));
+    v_raw_claims := NULLIF(current_setting('request.jwt.claims', true), '');
+    v_jwt_role := COALESCE(
+        NULLIF(current_setting('request.jwt.claim.role', true), ''),
+        CASE
+            WHEN v_raw_claims IS NOT NULL AND left(btrim(v_raw_claims), 1) = '{'
+            THEN v_raw_claims::jsonb ->> 'role'
+            ELSE NULL
+        END
+    );
+    v_pg_role := NULLIF(current_setting('role', true), '');
+    IF (v_jwt_role IS NOT NULL AND v_jwt_role <> 'service_role')
+       OR (v_pg_role IS NOT NULL AND v_pg_role NOT IN ('none', 'service_role', 'postgres', 'supabase_admin')) THEN
+        RAISE EXCEPTION 'Acesso negado: execução restrita ao backend autorizado.' USING ERRCODE = '42501';
+    END IF;
 
-    -- Recover interrupted jobs whose lease already expired
+    IF NULLIF(btrim(p_provider), '') IS NULL
+       OR NULLIF(btrim(p_job_type), '') IS NULL
+       OR NULLIF(btrim(p_lease_owner), '') IS NULL THEN
+        RAISE EXCEPTION 'Parâmetros inválidos para claim_merchant_sync_job.';
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(hashtext(p_provider || ':' || p_job_type));
+    v_now := timezone('utc'::text, clock_timestamp());
+
+    -- Recover interrupted jobs whose lease is null or expired (inclusive <= v_now)
     UPDATE public.merchant_sync_jobs
     SET
         status = CASE
@@ -163,8 +190,7 @@ BEGIN
     WHERE provider = p_provider
       AND job_type = p_job_type
       AND status = 'running'
-      AND lease_expires_at IS NOT NULL
-      AND lease_expires_at < v_now;
+      AND (lease_expires_at IS NULL OR lease_expires_at <= v_now);
 
     -- Respect active non-expired running lock
     IF EXISTS (
@@ -173,6 +199,8 @@ BEGIN
         WHERE provider = p_provider
           AND job_type = p_job_type
           AND status = 'running'
+          AND lease_expires_at IS NOT NULL
+          AND lease_expires_at > v_now
     ) THEN
         RETURN;
     END IF;
@@ -214,7 +242,7 @@ EXCEPTION
 END;
 $$;
 
--- 5. Lease renewal RPC (returns false if worker lost lease ownership or fencing token)
+-- 5. Lease renewal RPC with advisory + row locks and post-lock clock_timestamp()
 CREATE OR REPLACE FUNCTION public.renew_merchant_sync_lease(
     p_job_id UUID,
     p_lease_owner TEXT,
@@ -223,12 +251,66 @@ CREATE OR REPLACE FUNCTION public.renew_merchant_sync_lease(
 ) RETURNS BOOLEAN
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $$
 DECLARE
-    v_now TIMESTAMPTZ := timezone('utc'::text, now());
+    v_raw_claims TEXT;
+    v_jwt_role TEXT;
+    v_pg_role TEXT;
+    v_provider TEXT;
+    v_job_type TEXT;
+    v_job public.merchant_sync_jobs%ROWTYPE;
+    v_now TIMESTAMPTZ;
     v_lease_secs INTEGER := GREATEST(30, LEAST(900, COALESCE(p_lease_seconds, 120)));
+    v_rows INTEGER := 0;
 BEGIN
+    v_raw_claims := NULLIF(current_setting('request.jwt.claims', true), '');
+    v_jwt_role := COALESCE(
+        NULLIF(current_setting('request.jwt.claim.role', true), ''),
+        CASE
+            WHEN v_raw_claims IS NOT NULL AND left(btrim(v_raw_claims), 1) = '{'
+            THEN v_raw_claims::jsonb ->> 'role'
+            ELSE NULL
+        END
+    );
+    v_pg_role := NULLIF(current_setting('role', true), '');
+    IF (v_jwt_role IS NOT NULL AND v_jwt_role <> 'service_role')
+       OR (v_pg_role IS NOT NULL AND v_pg_role NOT IN ('none', 'service_role', 'postgres', 'supabase_admin')) THEN
+        RAISE EXCEPTION 'Acesso negado: execução restrita ao backend autorizado.' USING ERRCODE = '42501';
+    END IF;
+
+    IF p_job_id IS NULL OR NULLIF(btrim(p_lease_owner), '') IS NULL OR p_fencing_token IS NULL OR p_fencing_token <= 0 THEN
+        RETURN false;
+    END IF;
+
+    SELECT provider, job_type
+    INTO v_provider, v_job_type
+    FROM public.merchant_sync_jobs
+    WHERE id = p_job_id;
+
+    IF NOT FOUND THEN
+        RETURN false;
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(hashtext(v_provider || ':' || v_job_type));
+
+    SELECT *
+    INTO v_job
+    FROM public.merchant_sync_jobs
+    WHERE id = p_job_id
+    FOR UPDATE;
+
+    v_now := timezone('utc'::text, clock_timestamp());
+
+    IF v_job.id IS NULL
+       OR v_job.status <> 'running'
+       OR v_job.lease_owner IS DISTINCT FROM p_lease_owner
+       OR v_job.fencing_token <> p_fencing_token
+       OR v_job.lease_expires_at IS NULL
+       OR v_job.lease_expires_at <= v_now THEN
+        RETURN false;
+    END IF;
+
     UPDATE public.merchant_sync_jobs
     SET lease_expires_at = v_now + make_interval(secs => v_lease_secs)
     WHERE id = p_job_id
@@ -238,7 +320,8 @@ BEGIN
       AND lease_expires_at IS NOT NULL
       AND lease_expires_at > v_now;
 
-    RETURN FOUND;
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+    RETURN (v_rows = 1);
 END;
 $$;
 
@@ -364,7 +447,9 @@ CREATE TRIGGER trg_merchant_issues_updated_at
     FOR EACH ROW
     EXECUTE FUNCTION public.set_merchant_3_updated_at();
 
--- 8. Transactional persistence RPC with strict fencing token & lease validation across all 4 tables
+-- 8. Transactional persistence RPC (Alpha.3: strict granular scopes + post-lock clock_timestamp() + ROW_COUNT checks)
+DROP FUNCTION IF EXISTS public.commit_merchant_readonly_sync_result(UUID, TEXT, BIGINT, TEXT, JSONB, JSONB, BOOLEAN, JSONB);
+
 CREATE OR REPLACE FUNCTION public.commit_merchant_readonly_sync_result(
     p_job_id UUID,
     p_lease_owner TEXT,
@@ -372,22 +457,72 @@ CREATE OR REPLACE FUNCTION public.commit_merchant_readonly_sync_result(
     p_account_id TEXT,
     p_statuses JSONB DEFAULT '[]'::jsonb,
     p_issues JSONB DEFAULT '[]'::jsonb,
-    p_allow_issue_reconciliation BOOLEAN DEFAULT false,
+    p_reconciliation_scopes JSONB DEFAULT '[]'::jsonb,
     p_result_summary JSONB DEFAULT '{}'::jsonb
 ) RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $$
 DECLARE
-    v_now TIMESTAMPTZ := timezone('utc'::text, now());
+    v_raw_claims TEXT;
+    v_jwt_role TEXT;
+    v_pg_role TEXT;
+    v_now TIMESTAMPTZ;
+    v_provider TEXT;
+    v_job_type TEXT;
     v_job public.merchant_sync_jobs%ROWTYPE;
     v_last_integration_token BIGINT := 0;
+    v_last_synced_account_id TEXT := NULL;
+    v_clean_account_id TEXT := NULLIF(btrim(p_account_id), '');
     v_statuses_upserted INTEGER := 0;
     v_issues_upserted INTEGER := 0;
     v_issues_resolved INTEGER := 0;
+    v_scopes_applied INTEGER := 0;
+    v_int_rows INTEGER := 0;
+    v_job_rows INTEGER := 0;
 BEGIN
-    PERFORM pg_advisory_xact_lock(hashtext('google_merchant:readonly_pull'));
+    v_raw_claims := NULLIF(current_setting('request.jwt.claims', true), '');
+    v_jwt_role := COALESCE(
+        NULLIF(current_setting('request.jwt.claim.role', true), ''),
+        CASE
+            WHEN v_raw_claims IS NOT NULL AND left(btrim(v_raw_claims), 1) = '{'
+            THEN v_raw_claims::jsonb ->> 'role'
+            ELSE NULL
+        END
+    );
+    v_pg_role := NULLIF(current_setting('role', true), '');
+    IF (v_jwt_role IS NOT NULL AND v_jwt_role <> 'service_role')
+       OR (v_pg_role IS NOT NULL AND v_pg_role NOT IN ('none', 'service_role', 'postgres', 'supabase_admin')) THEN
+        RAISE EXCEPTION 'Acesso negado: execução restrita ao backend autorizado.' USING ERRCODE = '42501';
+    END IF;
+
+    IF p_job_id IS NULL
+       OR NULLIF(btrim(p_lease_owner), '') IS NULL
+       OR p_fencing_token IS NULL OR p_fencing_token <= 0
+       OR v_clean_account_id IS NULL THEN
+        RAISE EXCEPTION 'Parâmetros obrigatórios inválidos em commit_merchant_readonly_sync_result.';
+    END IF;
+
+    IF jsonb_typeof(COALESCE(p_statuses, '[]'::jsonb)) <> 'array'
+       OR jsonb_typeof(COALESCE(p_issues, '[]'::jsonb)) <> 'array'
+       OR jsonb_typeof(COALESCE(p_reconciliation_scopes, '[]'::jsonb)) <> 'array' THEN
+        RAISE EXCEPTION 'Payloads p_statuses, p_issues e p_reconciliation_scopes devem ser arrays JSONB.';
+    END IF;
+
+    SELECT provider, job_type
+    INTO v_provider, v_job_type
+    FROM public.merchant_sync_jobs
+    WHERE id = p_job_id;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object(
+            'committed', false,
+            'reason', 'JOB_NOT_FOUND'
+        );
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(hashtext(v_provider || ':' || v_job_type));
 
     SELECT *
     INTO v_job
@@ -395,18 +530,13 @@ BEGIN
     WHERE id = p_job_id
     FOR UPDATE;
 
-    IF v_job.id IS NULL THEN
-        RETURN jsonb_build_object(
-            'committed', false,
-            'reason', 'JOB_NOT_FOUND'
-        );
-    END IF;
-
-    SELECT COALESCE(last_fencing_token, 0)
-    INTO v_last_integration_token
+    SELECT COALESCE(last_fencing_token, 0), NULLIF(btrim(last_synced_account_id), '')
+    INTO v_last_integration_token, v_last_synced_account_id
     FROM public.merchant_integrations
     WHERE provider = v_job.provider
     FOR UPDATE;
+
+    v_now := timezone('utc'::text, clock_timestamp());
 
     IF v_job.status <> 'running'
        OR v_job.lease_owner IS DISTINCT FROM p_lease_owner
@@ -438,7 +568,7 @@ BEGIN
     )
     SELECT
         (elem->>'produto_id')::integer,
-        COALESCE(NULLIF(elem->>'account_id', ''), p_account_id),
+        COALESCE(NULLIF(btrim(elem->>'account_id'), ''), v_clean_account_id),
         elem->>'google_offer_id',
         NULLIF(elem->>'google_product_name', ''),
         COALESCE(NULLIF(elem->>'approval_status', ''), 'unknown'),
@@ -485,8 +615,8 @@ BEGIN
     SELECT
         CASE WHEN NULLIF(elem->>'produto_id', '') IS NULL THEN NULL ELSE (elem->>'produto_id')::integer END,
         COALESCE(NULLIF(elem->>'scope_key', ''), 'global'),
-        COALESCE(NULLIF(elem->>'account_id', ''), p_account_id),
-        COALESCE(NULLIF(elem->>'reporting_context', ''), 'GENERAL'),
+        COALESCE(NULLIF(btrim(elem->>'account_id'), ''), v_clean_account_id),
+        COALESCE(NULLIF(btrim(elem->>'reporting_context'), ''), 'GENERAL'),
         elem->>'issue_key',
         COALESCE(NULLIF(elem->>'source', ''), 'google_merchant_api'),
         elem->>'code',
@@ -520,27 +650,58 @@ BEGIN
 
     GET DIAGNOSTICS v_issues_upserted = ROW_COUNT;
 
-    -- 8.3. Safe reconciliation ONLY when caller proves complete, reliable dataset for the same account
-    IF COALESCE(p_allow_issue_reconciliation, false) THEN
-        WITH incoming_keys AS (
+    -- 8.3. Granular issue reconciliation ONLY for explicitly observed (account_id, produto_id, scope_key, reporting_context)
+    -- Never closes global issues, unmapped issues, cross-account issues, unobserved products, or unobserved contexts.
+    IF jsonb_array_length(COALESCE(p_reconciliation_scopes, '[]'::jsonb)) > 0
+       AND (v_last_synced_account_id IS NULL OR v_last_synced_account_id = v_clean_account_id) THEN
+        WITH valid_scopes AS (
+            SELECT DISTINCT
+                btrim(elem->>'account_id') AS account_id,
+                (elem->>'produto_id')::integer AS produto_id,
+                btrim(elem->>'scope_key') AS scope_key,
+                btrim(elem->>'reporting_context') AS reporting_context
+            FROM jsonb_array_elements(p_reconciliation_scopes) AS elem
+            WHERE NULLIF(btrim(elem->>'account_id'), '') = v_clean_account_id
+              AND NULLIF(btrim(elem->>'produto_id'), '') ~ '^[0-9]+$'
+              AND (elem->>'produto_id')::integer > 0
+              AND NULLIF(btrim(elem->>'scope_key'), '') = (elem->>'produto_id')::text
+              AND NULLIF(btrim(elem->>'reporting_context'), '') IS NOT NULL
+              AND upper(btrim(elem->>'reporting_context')) <> 'GENERAL'
+        ),
+        incoming_keys AS (
             SELECT DISTINCT COALESCE(elem->>'issue_key', '') AS issue_key
             FROM jsonb_array_elements(COALESCE(p_issues, '[]'::jsonb)) AS elem
             WHERE COALESCE(elem->>'issue_key', '') <> ''
+        ),
+        resolved_rows AS (
+            UPDATE public.merchant_issues AS mi
+            SET
+                status = 'resolved',
+                resolved_at = v_now,
+                fencing_token = p_fencing_token
+            WHERE mi.source = 'google_merchant_api'
+              AND mi.account_id = v_clean_account_id
+              AND mi.produto_id IS NOT NULL
+              AND mi.scope_key <> 'global'
+              AND mi.status = 'open'
+              AND mi.fencing_token < p_fencing_token
+              AND EXISTS (
+                  SELECT 1
+                  FROM valid_scopes AS vs
+                  WHERE vs.account_id = mi.account_id
+                    AND vs.produto_id = mi.produto_id
+                    AND vs.scope_key = mi.scope_key
+                    AND vs.reporting_context = mi.reporting_context
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM incoming_keys AS ik WHERE ik.issue_key = mi.issue_key
+              )
+            RETURNING mi.id
         )
-        UPDATE public.merchant_issues AS mi
-        SET
-            status = 'resolved',
-            resolved_at = v_now,
-            fencing_token = p_fencing_token
-        WHERE mi.source = 'google_merchant_api'
-          AND mi.account_id = p_account_id
-          AND mi.status = 'open'
-          AND mi.fencing_token < p_fencing_token
-          AND NOT EXISTS (
-              SELECT 1 FROM incoming_keys AS ik WHERE ik.issue_key = mi.issue_key
-          );
-
-        GET DIAGNOSTICS v_issues_resolved = ROW_COUNT;
+        SELECT
+            (SELECT count(*)::integer FROM valid_scopes),
+            (SELECT count(*)::integer FROM resolved_rows)
+        INTO v_scopes_applied, v_issues_resolved;
     END IF;
 
     -- 8.4. Update integration watermark protected by fencing_token
@@ -549,15 +710,16 @@ BEGIN
         last_sync_at = v_now,
         last_error = NULL,
         last_fencing_token = p_fencing_token,
-        last_synced_account_id = p_account_id
+        last_synced_account_id = v_clean_account_id
     WHERE provider = v_job.provider
       AND last_fencing_token <= p_fencing_token;
 
-    IF NOT FOUND THEN
+    GET DIAGNOSTICS v_int_rows = ROW_COUNT;
+    IF v_int_rows <> 1 THEN
         RAISE EXCEPTION 'Fencing watermark conflict ao atualizar merchant_integrations.';
     END IF;
 
-    -- 8.5. Finalize claimed job with strict lease_owner + fencing_token + status guard
+    -- 8.5. Finalize claimed job with strict lease_owner + fencing_token + status + unexpired lease guard
     UPDATE public.merchant_sync_jobs
     SET
         status = 'succeeded',
@@ -570,10 +732,13 @@ BEGIN
     WHERE id = p_job_id
       AND status = 'running'
       AND lease_owner = p_lease_owner
-      AND fencing_token = p_fencing_token;
+      AND fencing_token = p_fencing_token
+      AND lease_expires_at IS NOT NULL
+      AND lease_expires_at > v_now;
 
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'Falha ao finalizar merchant_sync_jobs após perda de propriedade.';
+    GET DIAGNOSTICS v_job_rows = ROW_COUNT;
+    IF v_job_rows <> 1 THEN
+        RAISE EXCEPTION 'Falha ao finalizar merchant_sync_jobs após perda de propriedade ou expiração de lease.';
     END IF;
 
     RETURN jsonb_build_object(
@@ -581,12 +746,13 @@ BEGIN
         'statuses_upserted', v_statuses_upserted,
         'issues_upserted', v_issues_upserted,
         'issues_resolved', v_issues_resolved,
+        'reconciliation_scopes_applied', v_scopes_applied,
         'fencing_token', p_fencing_token
     );
 END;
 $$;
 
--- 9. Guarded failure / retry transition RPC (prevents stale worker from clobbering newer attempt)
+-- 9. Guarded failure / retry transition RPC (Alpha.3: strict lease expiration + post-lock clock_timestamp() + ROW_COUNT checks)
 CREATE OR REPLACE FUNCTION public.fail_merchant_sync_job(
     p_job_id UUID,
     p_lease_owner TEXT,
@@ -595,17 +761,60 @@ CREATE OR REPLACE FUNCTION public.fail_merchant_sync_job(
 ) RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $$
 DECLARE
-    v_now TIMESTAMPTZ := timezone('utc'::text, now());
+    v_raw_claims TEXT;
+    v_jwt_role TEXT;
+    v_pg_role TEXT;
+    v_now TIMESTAMPTZ;
+    v_provider TEXT;
+    v_job_type TEXT;
     v_job public.merchant_sync_jobs%ROWTYPE;
+    v_last_integration_token BIGINT := 0;
     v_next_status TEXT;
     v_next_run_at TIMESTAMPTZ;
     v_finished_at TIMESTAMPTZ;
     v_clean_error TEXT := LEFT(COALESCE(NULLIF(p_error_message, ''), 'Erro desconhecido'), 500);
+    v_job_rows INTEGER := 0;
 BEGIN
-    PERFORM pg_advisory_xact_lock(hashtext('google_merchant:readonly_pull'));
+    v_raw_claims := NULLIF(current_setting('request.jwt.claims', true), '');
+    v_jwt_role := COALESCE(
+        NULLIF(current_setting('request.jwt.claim.role', true), ''),
+        CASE
+            WHEN v_raw_claims IS NOT NULL AND left(btrim(v_raw_claims), 1) = '{'
+            THEN v_raw_claims::jsonb ->> 'role'
+            ELSE NULL
+        END
+    );
+    v_pg_role := NULLIF(current_setting('role', true), '');
+    IF (v_jwt_role IS NOT NULL AND v_jwt_role <> 'service_role')
+       OR (v_pg_role IS NOT NULL AND v_pg_role NOT IN ('none', 'service_role', 'postgres', 'supabase_admin')) THEN
+        RAISE EXCEPTION 'Acesso negado: execução restrita ao backend autorizado.' USING ERRCODE = '42501';
+    END IF;
+
+    IF p_job_id IS NULL OR NULLIF(btrim(p_lease_owner), '') IS NULL OR p_fencing_token IS NULL OR p_fencing_token <= 0 THEN
+        RETURN jsonb_build_object(
+            'updated', false,
+            'reason', 'INVALID_PARAMETERS',
+            'rows_updated', 0
+        );
+    END IF;
+
+    SELECT provider, job_type
+    INTO v_provider, v_job_type
+    FROM public.merchant_sync_jobs
+    WHERE id = p_job_id;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object(
+            'updated', false,
+            'reason', 'JOB_NOT_FOUND',
+            'rows_updated', 0
+        );
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(hashtext(v_provider || ':' || v_job_type));
 
     SELECT *
     INTO v_job
@@ -613,13 +822,60 @@ BEGIN
     WHERE id = p_job_id
     FOR UPDATE;
 
-    IF v_job.id IS NULL
-       OR v_job.status <> 'running'
-       OR v_job.lease_owner IS DISTINCT FROM p_lease_owner
-       OR v_job.fencing_token <> p_fencing_token THEN
+    SELECT COALESCE(last_fencing_token, 0)
+    INTO v_last_integration_token
+    FROM public.merchant_integrations
+    WHERE provider = v_job.provider
+    FOR UPDATE;
+
+    v_now := timezone('utc'::text, clock_timestamp());
+
+    IF v_job.id IS NULL THEN
+        RETURN jsonb_build_object('updated', false, 'reason', 'JOB_NOT_FOUND', 'rows_updated', 0);
+    END IF;
+
+    IF v_job.status <> 'running' THEN
         RETURN jsonb_build_object(
             'updated', false,
-            'reason', 'FENCING_TOKEN_OR_LEASE_LOST'
+            'reason', 'JOB_NOT_RUNNING',
+            'current_job_status', v_job.status,
+            'rows_updated', 0
+        );
+    END IF;
+
+    IF v_job.lease_owner IS DISTINCT FROM p_lease_owner THEN
+        RETURN jsonb_build_object(
+            'updated', false,
+            'reason', 'LEASE_OWNER_MISMATCH',
+            'current_job_token', v_job.fencing_token,
+            'rows_updated', 0
+        );
+    END IF;
+
+    IF v_job.fencing_token <> p_fencing_token THEN
+        RETURN jsonb_build_object(
+            'updated', false,
+            'reason', 'FENCING_TOKEN_MISMATCH',
+            'current_job_token', v_job.fencing_token,
+            'rows_updated', 0
+        );
+    END IF;
+
+    IF v_job.lease_expires_at IS NULL OR v_job.lease_expires_at <= v_now THEN
+        RETURN jsonb_build_object(
+            'updated', false,
+            'reason', 'LEASE_EXPIRED',
+            'current_job_token', v_job.fencing_token,
+            'rows_updated', 0
+        );
+    END IF;
+
+    IF p_fencing_token < COALESCE(v_last_integration_token, 0) THEN
+        RETURN jsonb_build_object(
+            'updated', false,
+            'reason', 'STALE_FENCING_TOKEN',
+            'integration_token', COALESCE(v_last_integration_token, 0),
+            'rows_updated', 0
         );
     END IF;
 
@@ -645,7 +901,14 @@ BEGIN
     WHERE id = p_job_id
       AND status = 'running'
       AND lease_owner = p_lease_owner
-      AND fencing_token = p_fencing_token;
+      AND fencing_token = p_fencing_token
+      AND lease_expires_at IS NOT NULL
+      AND lease_expires_at > v_now;
+
+    GET DIAGNOSTICS v_job_rows = ROW_COUNT;
+    IF v_job_rows <> 1 THEN
+        RAISE EXCEPTION 'Falha ao atualizar merchant_sync_jobs: alteração concorrente ou expiração de lease detectada.';
+    END IF;
 
     UPDATE public.merchant_integrations
     SET last_error = v_clean_error
@@ -656,7 +919,8 @@ BEGIN
         'updated', true,
         'next_status', v_next_status,
         'next_run_at', v_next_run_at,
-        'fencing_token', p_fencing_token
+        'fencing_token', p_fencing_token,
+        'rows_updated', v_job_rows
     );
 END;
 $$;
@@ -690,14 +954,33 @@ CREATE OR REPLACE FUNCTION public.cleanup_merchant_3_retention(
 ) RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, pg_temp
 AS $$
 DECLARE
+    v_raw_claims TEXT;
+    v_jwt_role TEXT;
+    v_pg_role TEXT;
+    v_now TIMESTAMPTZ := timezone('utc'::text, clock_timestamp());
     v_jobs_deleted INTEGER := 0;
     v_audits_deleted INTEGER := 0;
-    v_jobs_cutoff TIMESTAMPTZ := timezone('utc'::text, now()) - make_interval(days => GREATEST(7, COALESCE(p_jobs_days, 90)));
-    v_audits_cutoff TIMESTAMPTZ := timezone('utc'::text, now()) - make_interval(days => GREATEST(30, COALESCE(p_audit_days, 180)));
+    v_jobs_cutoff TIMESTAMPTZ := v_now - make_interval(days => GREATEST(7, COALESCE(p_jobs_days, 90)));
+    v_audits_cutoff TIMESTAMPTZ := v_now - make_interval(days => GREATEST(30, COALESCE(p_audit_days, 180)));
 BEGIN
+    v_raw_claims := NULLIF(current_setting('request.jwt.claims', true), '');
+    v_jwt_role := COALESCE(
+        NULLIF(current_setting('request.jwt.claim.role', true), ''),
+        CASE
+            WHEN v_raw_claims IS NOT NULL AND left(btrim(v_raw_claims), 1) = '{'
+            THEN v_raw_claims::jsonb ->> 'role'
+            ELSE NULL
+        END
+    );
+    v_pg_role := NULLIF(current_setting('role', true), '');
+    IF (v_jwt_role IS NOT NULL AND v_jwt_role <> 'service_role')
+       OR (v_pg_role IS NOT NULL AND v_pg_role NOT IN ('none', 'service_role', 'postgres', 'supabase_admin')) THEN
+        RAISE EXCEPTION 'Acesso negado: execução restrita ao backend autorizado.' USING ERRCODE = '42501';
+    END IF;
+
     DELETE FROM public.merchant_sync_jobs
     WHERE status IN ('succeeded', 'partial', 'failed', 'dead_letter', 'cancelled')
       AND COALESCE(finished_at, created_at) < v_jobs_cutoff;
@@ -710,7 +993,7 @@ BEGIN
     RETURN jsonb_build_object(
         'jobs_deleted', v_jobs_deleted,
         'audit_logs_deleted', v_audits_deleted,
-        'executed_at', timezone('utc'::text, now())
+        'executed_at', v_now
     );
 END;
 $$;
@@ -776,14 +1059,17 @@ CREATE POLICY "audit_logs_service_role_only"
     USING (true)
     WITH CHECK (true);
 
+REVOKE ALL ON FUNCTION public.set_merchant_3_updated_at() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.set_merchant_3_updated_at() TO service_role;
+
 REVOKE ALL ON FUNCTION public.claim_merchant_sync_job(TEXT, TEXT, TEXT, INTEGER) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_merchant_sync_job(TEXT, TEXT, TEXT, INTEGER) TO service_role;
 
 REVOKE ALL ON FUNCTION public.renew_merchant_sync_lease(UUID, TEXT, BIGINT, INTEGER) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.renew_merchant_sync_lease(UUID, TEXT, BIGINT, INTEGER) TO service_role;
 
-REVOKE ALL ON FUNCTION public.commit_merchant_readonly_sync_result(UUID, TEXT, BIGINT, TEXT, JSONB, JSONB, BOOLEAN, JSONB) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.commit_merchant_readonly_sync_result(UUID, TEXT, BIGINT, TEXT, JSONB, JSONB, BOOLEAN, JSONB) TO service_role;
+REVOKE ALL ON FUNCTION public.commit_merchant_readonly_sync_result(UUID, TEXT, BIGINT, TEXT, JSONB, JSONB, JSONB, JSONB) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.commit_merchant_readonly_sync_result(UUID, TEXT, BIGINT, TEXT, JSONB, JSONB, JSONB, JSONB) TO service_role;
 
 REVOKE ALL ON FUNCTION public.fail_merchant_sync_job(UUID, TEXT, BIGINT, TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.fail_merchant_sync_job(UUID, TEXT, BIGINT, TEXT) TO service_role;
@@ -791,9 +1077,11 @@ GRANT EXECUTE ON FUNCTION public.fail_merchant_sync_job(UUID, TEXT, BIGINT, TEXT
 REVOKE ALL ON FUNCTION public.cleanup_merchant_3_retention(INTEGER, INTEGER) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.cleanup_merchant_3_retention(INTEGER, INTEGER) TO service_role;
 
--- 13. Comments
-COMMENT ON TABLE public.merchant_integrations IS '[Merchant 3.0 Alpha.2] External API configuration, fencing watermark and sync_mode governance (never stores secrets)';
-COMMENT ON TABLE public.merchant_sync_jobs IS '[Merchant 3.0 Alpha.2] Idempotent sync queue with atomic active lock, monotonic fencing token, lease recovery and exponential backoff';
-COMMENT ON TABLE public.merchant_product_status IS '[Merchant 3.0 Alpha.2] Official product status mirror retrieved read-only from Google Merchant API v1';
-COMMENT ON TABLE public.merchant_issues IS '[Merchant 3.0 Alpha.2] Unified diagnostic issues with NULL-safe scope_key and account/destination/attribute-aware uniqueness';
-COMMENT ON TABLE public.audit_logs IS '[Merchant 3.0 Alpha.2] Sanitized administrative audit trail';
+-- 13. Comments & PostgREST reload
+COMMENT ON TABLE public.merchant_integrations IS '[Merchant 3.0 Alpha.3] External API configuration, fencing watermark and sync_mode governance (never stores secrets)';
+COMMENT ON TABLE public.merchant_sync_jobs IS '[Merchant 3.0 Alpha.3] Idempotent sync queue with atomic active lock, monotonic fencing token, lease recovery and exponential backoff';
+COMMENT ON TABLE public.merchant_product_status IS '[Merchant 3.0 Alpha.3] Official product status mirror retrieved read-only from Google Merchant API v1';
+COMMENT ON TABLE public.merchant_issues IS '[Merchant 3.0 Alpha.3] Unified diagnostic issues with NULL-safe scope_key and account/destination/attribute-aware uniqueness';
+COMMENT ON TABLE public.audit_logs IS '[Merchant 3.0 Alpha.3] Sanitized administrative audit trail';
+
+NOTIFY pgrst, 'reload schema';

@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
+    buildGranularReconciliationPlan,
     buildIssueScopeKey,
     buildMerchantIssueKey,
     buildSyncIdempotencyKey,
@@ -194,4 +197,85 @@ test('evaluateIssueReconciliationEligibility blocks auto-resolution on incomplet
         code: 'missing_shipping',
     });
     assert.notEqual(k1, k2);
+});
+
+test('Alpha.3 buildGranularReconciliationPlan reconciles only observed mapped (product, context) scopes and blocks unsafe conditions', () => {
+    // 1. Partial response: only product 28 observed with SHOPPING_ADS; product 35 absent -> only 28/SHOPPING_ADS emitted
+    const partialPlan = buildGranularReconciliationPlan({
+        hasApiErrors: false,
+        paginationComplete: true,
+        truncatedByMaxPages: false,
+        currentAccountId: '123456',
+        previousAccountId: '123456',
+        googleProductsCount: 1,
+        localActiveProductsCount: 22,
+        observations: [
+            { produtoId: 28, hasProductStatus: true, reportingContexts: ['SHOPPING_ADS'] },
+            { produtoId: null, hasProductStatus: true, reportingContexts: ['SHOPPING_ADS'] },
+            { produtoId: 35, hasProductStatus: false, reportingContexts: ['SHOPPING_ADS'] },
+        ],
+    });
+    assert.equal(partialPlan.eligible, true);
+    assert.deepEqual(partialPlan.scopes, [
+        {
+            account_id: '123456',
+            scope_key: '28',
+            produto_id: 28,
+            reporting_context: 'SHOPPING_ADS',
+        },
+    ]);
+
+    // 2. API errors block all reconciliation
+    const apiErrPlan = buildGranularReconciliationPlan({
+        hasApiErrors: true,
+        paginationComplete: true,
+        truncatedByMaxPages: false,
+        currentAccountId: '123456',
+        previousAccountId: '123456',
+        googleProductsCount: 1,
+        localActiveProductsCount: 1,
+        observations: [{ produtoId: 28, hasProductStatus: true, reportingContexts: ['SHOPPING_ADS'] }],
+    });
+    assert.equal(apiErrPlan.eligible, false);
+    assert.deepEqual(apiErrPlan.scopes, []);
+
+    // 3. Incomplete pagination / truncatedByMaxPages blocks all reconciliation
+    const truncatedPlan = buildGranularReconciliationPlan({
+        hasApiErrors: false,
+        paginationComplete: false,
+        truncatedByMaxPages: true,
+        currentAccountId: '123456',
+        previousAccountId: '123456',
+        googleProductsCount: 1,
+        localActiveProductsCount: 1,
+        observations: [{ produtoId: 28, hasProductStatus: true, reportingContexts: ['SHOPPING_ADS'] }],
+    });
+    assert.equal(truncatedPlan.eligible, false);
+    assert.deepEqual(truncatedPlan.scopes, []);
+
+    // 4. Account switch blocks all reconciliation
+    const switchPlan = buildGranularReconciliationPlan({
+        hasApiErrors: false,
+        paginationComplete: true,
+        truncatedByMaxPages: false,
+        currentAccountId: '999999',
+        previousAccountId: '123456',
+        googleProductsCount: 1,
+        localActiveProductsCount: 1,
+        observations: [{ produtoId: 28, hasProductStatus: true, reportingContexts: ['SHOPPING_ADS'] }],
+    });
+    assert.equal(switchPlan.eligible, false);
+    assert.deepEqual(switchPlan.scopes, []);
+});
+
+test('Alpha.3 SQL migration enforces lease expiration in fail_merchant_sync_job, clock_timestamp() post-lock, and granular scopes', () => {
+    const sql = fs.readFileSync(
+        path.join(process.cwd(), 'supabase', 'migrations', '20261205000000_merchant_3_0_alpha_core.sql'),
+        'utf8'
+    );
+    assert.match(sql, /v_job\.lease_expires_at IS NULL OR v_job\.lease_expires_at <= v_now/);
+    assert.match(sql, /clock_timestamp\(\)/);
+    assert.match(sql, /p_reconciliation_scopes JSONB DEFAULT '\[\]'::jsonb/);
+    assert.doesNotMatch(sql, /CREATE OR REPLACE FUNCTION public\.commit_merchant_readonly_sync_result[\s\S]*?p_allow_issue_reconciliation/i);
+    assert.match(sql, /SET search_path = public, pg_temp/);
 });

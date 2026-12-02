@@ -76,11 +76,138 @@ export function buildMerchantIssueKey(params: {
     ].join('::');
 }
 
+export interface GranularReconciliationScope {
+    account_id: string;
+    scope_key: string;
+    produto_id: number;
+    reporting_context: string;
+}
+
+export interface ProductReconciliationObservation {
+    produtoId: number | null;
+    hasProductStatus: boolean;
+    reportingContexts: string[];
+}
+
+export interface GranularReconciliationPlan {
+    eligible: boolean;
+    scopes: GranularReconciliationScope[];
+    reason: string;
+}
+
+/**
+ * Alpha.3: constroi escopos granulares (account_id, produto_id, scope_key, reporting_context)
+ * somente para produtos mapeados e contextos explicitamente retornados de forma completa.
+ * Nunca usa percentual de cobertura para fechar issues de outros produtos, nao mapeados ou globais.
+ */
+export function buildGranularReconciliationPlan(params: {
+    hasApiErrors?: boolean;
+    paginationComplete: boolean;
+    truncatedByMaxPages: boolean;
+    currentAccountId: string;
+    previousAccountId?: string | null;
+    googleProductsCount: number;
+    localActiveProductsCount: number;
+    observations: readonly ProductReconciliationObservation[];
+}): GranularReconciliationPlan {
+    if (params.hasApiErrors) {
+        return {
+            eligible: false,
+            scopes: [],
+            reason: 'Consulta retornou erros de API; reconciliação granular bloqueada para preservar issues existentes.',
+        };
+    }
+
+    if (!params.paginationComplete || params.truncatedByMaxPages) {
+        return {
+            eligible: false,
+            scopes: [],
+            reason: 'Consulta paginada incompleta ou limitada por maxPages; reconciliação granular suspensa.',
+        };
+    }
+
+    const previousAccount = (params.previousAccountId || '').trim();
+    const currentAccount = params.currentAccountId.trim();
+    if (!currentAccount) {
+        return {
+            eligible: false,
+            scopes: [],
+            reason: 'Account ID ausente; reconciliação granular bloqueada.',
+        };
+    }
+    if (previousAccount && previousAccount !== currentAccount) {
+        return {
+            eligible: false,
+            scopes: [],
+            reason: `Mudança de conta detectada (${previousAccount} -> ${currentAccount}); histórico anterior preservado sem auto-resolução.`,
+        };
+    }
+
+    if (params.googleProductsCount === 0 && params.localActiveProductsCount > 0) {
+        return {
+            eligible: false,
+            scopes: [],
+            reason: 'API retornou lista vazia enquanto o catálogo local possui produtos ativos; tratado como ausência de dados.',
+        };
+    }
+
+    const seenScopeKeys = new Set<string>();
+    const scopes: GranularReconciliationScope[] = [];
+
+    for (const obs of params.observations) {
+        if (
+            typeof obs.produtoId !== 'number' ||
+            !Number.isSafeInteger(obs.produtoId) ||
+            obs.produtoId <= 0 ||
+            !obs.hasProductStatus
+        ) {
+            continue;
+        }
+
+        const scopeKey = buildIssueScopeKey(obs.produtoId);
+        if (scopeKey === 'global') continue;
+
+        for (const rawContext of obs.reportingContexts) {
+            const reportingContext = typeof rawContext === 'string' ? rawContext.trim() : '';
+            if (!reportingContext || reportingContext.toUpperCase() === 'GENERAL') continue;
+
+            const dedupKey = `${currentAccount}::${obs.produtoId}::${reportingContext}`;
+            if (seenScopeKeys.has(dedupKey)) continue;
+            seenScopeKeys.add(dedupKey);
+
+            scopes.push({
+                account_id: currentAccount,
+                scope_key: scopeKey,
+                produto_id: obs.produtoId,
+                reporting_context: reportingContext,
+            });
+        }
+    }
+
+    if (scopes.length === 0) {
+        return {
+            eligible: false,
+            scopes: [],
+            reason: 'Nenhum par (produto mapeado, reporting_context completo) elegível observado; nenhuma issue anterior será encerrada.',
+        };
+    }
+
+    return {
+        eligible: true,
+        scopes,
+        reason: `Reconciliação granular restrita a ${scopes.length} escopo(s) (produto + reporting_context) efetivamente observados na conta ${currentAccount}.`,
+    };
+}
+
 export interface IssueReconciliationDecision {
     allowReconciliation: boolean;
     reason: string;
 }
 
+/**
+ * @deprecated Alpha.3 utiliza `buildGranularReconciliationPlan` para escopos granulares por produto e reporting_context.
+ * Mantida apenas para compatibilidade retroativa com testes legados.
+ */
 export function evaluateIssueReconciliationEligibility(params: {
     paginationComplete: boolean;
     truncatedByMaxPages: boolean;

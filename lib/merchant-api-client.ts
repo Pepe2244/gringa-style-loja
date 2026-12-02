@@ -481,13 +481,24 @@ export function mapGoogleProductToStatusAndIssues(
     statusRow: NormalizedMerchantProductStatusRow | null;
     issues: NormalizedMerchantIssueRow[];
     matchedLocalId: number | null;
+    hasProductStatus: boolean;
+    observedReportingContexts: string[];
 } {
     const offerId = (googleProduct.offerId || '').trim();
     const cleanAccountId = accountId.trim().replace(/^accounts\//, '');
     const matchedLocalId = resolveOfferIdToLocalProductId(offerId, localProducts);
-    const destinations = Array.isArray(googleProduct.productStatus?.destinationStatuses)
+    const hasDestinationStatuses = Array.isArray(googleProduct.productStatus?.destinationStatuses);
+    const destinations = hasDestinationStatuses
         ? googleProduct.productStatus!.destinationStatuses!
         : [];
+    const hasProductStatus = Boolean(googleProduct.productStatus && hasDestinationStatuses);
+    const observedReportingContexts = Array.from(
+        new Set(
+            destinations
+                .map((dest) => (typeof dest?.reportingContext === 'string' ? dest.reportingContext.trim() : ''))
+                .filter((ctx) => ctx.length > 0 && ctx.toUpperCase() !== 'GENERAL')
+        )
+    );
     const rawIssues = Array.isArray(googleProduct.productStatus?.itemLevelIssues)
         ? googleProduct.productStatus!.itemLevelIssues!
         : [];
@@ -543,11 +554,15 @@ export function mapGoogleProductToStatusAndIssues(
             statusRow: null,
             issues: normalizedIssues,
             matchedLocalId: null,
+            hasProductStatus,
+            observedReportingContexts,
         };
     }
 
     return {
         matchedLocalId,
+        hasProductStatus,
+        observedReportingContexts,
         statusRow: {
             produto_id: matchedLocalId,
             account_id: cleanAccountId,
