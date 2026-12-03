@@ -398,12 +398,14 @@ test('Alpha.3 executeMerchantReadOnlySync emits granular reconciliation scopes o
     assert.ok(res.partialReasons.includes('UNMATCHED_GOOGLE_PRODUCTS'));
     assert.equal(res.reconciliationApplied, true);
     assert.equal(res.reconciliationScopesCount, 1);
+    // Beta B01: approvedCountries: ['BR'] agora emite escopo granular com country: 'BR'
     assert.deepEqual(sentScopes, [
         {
             account_id: '5342198765',
             scope_key: '28',
             produto_id: 28,
             reporting_context: 'SHOPPING_ADS',
+            country: 'BR',
         },
     ]);
 
@@ -444,18 +446,21 @@ test('Alpha.3 executeMerchantReadOnlySync emits granular reconciliation scopes o
     );
     assert.equal(protoJsonRes.status, 'succeeded');
     assert.equal(protoJsonRes.reconciliationApplied, true);
+    // Beta B01: approvedCountries: ['BR'] agora emite escopo granular com country: 'BR'
     assert.deepEqual(sentProtoJsonScopes, [
         {
             account_id: '5342198765',
             scope_key: '28',
             produto_id: 28,
             reporting_context: 'FREE_LISTINGS',
+            country: 'BR',
         },
         {
             account_id: '5342198765',
             scope_key: '35',
             produto_id: 35,
             reporting_context: 'FREE_LISTINGS',
+            country: 'BR',
         },
     ]);
 

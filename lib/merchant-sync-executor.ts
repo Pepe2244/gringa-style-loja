@@ -5,6 +5,7 @@ import {
 } from './google-auth.ts';
 import {
     fetchMerchantAccountProducts,
+    isMalformedGoogleProductEntry,
     listMerchantDataSources,
     mapGoogleProductToStatusAndIssues,
     MerchantApiRequestError,
@@ -18,6 +19,10 @@ import {
     type NormalizedMerchantIssueRow,
     type NormalizedMerchantProductStatusRow,
 } from './merchant-api-client.ts';
+import {
+    buildCountryReconciliationPlan,
+    type CountryObservation,
+} from './merchant-intelligence/reconciliation/country.ts';
 import {
     buildGranularReconciliationPlan,
     classifyMerchantSyncOutcome,
@@ -141,11 +146,13 @@ export interface RunMerchantReadOnlySyncResult {
     matchedLocalProducts: number;
     unmatchedGoogleProducts: number;
     duplicateOfferIdsCount: number;
+    malformedProductEntriesCount: number;
     observedContexts: string[];
     openIssuesSynced: number;
     issuesResolved: number;
     ignoredPreserved: number;
     reconciliationApplied: boolean;
+    countryReconciliationApplied: boolean;
     reconciliationScopesCount: number;
     reconciliationReason: string;
     dataSourcesFound: number;
@@ -168,6 +175,7 @@ export interface MerchantReadOnlySyncDeps {
         complete: boolean;
         truncatedByMaxPages: boolean;
         responseProjected?: boolean;
+        hasApiErrors?: boolean;
     }>;
     listDataSources?: (params: {
         accountId: string;
@@ -300,11 +308,13 @@ export async function executeMerchantReadOnlySync(
             matchedLocalProducts: 0,
             unmatchedGoogleProducts: 0,
             duplicateOfferIdsCount: 0,
+            malformedProductEntriesCount: 0,
             observedContexts: [],
             openIssuesSynced: 0,
             issuesResolved: 0,
             ignoredPreserved: 0,
             reconciliationApplied: false,
+            countryReconciliationApplied: false,
             reconciliationScopesCount: 0,
             reconciliationReason: 'Lock ativo, integração desativada ou aguardando backoff.',
             dataSourcesFound: 0,
@@ -371,11 +381,13 @@ export async function executeMerchantReadOnlySync(
                 matchedLocalProducts: 0,
                 unmatchedGoogleProducts: 0,
                 duplicateOfferIdsCount: 0,
+                malformedProductEntriesCount: 0,
                 observedContexts: [],
                 openIssuesSynced: 0,
                 issuesResolved: 0,
                 ignoredPreserved: 0,
                 reconciliationApplied: false,
+                countryReconciliationApplied: false,
                 reconciliationScopesCount: 0,
                 reconciliationReason: 'Lease ou fencing token expirado antes do commit.',
                 dataSourcesFound: dataSources.length,
@@ -388,12 +400,16 @@ export async function executeMerchantReadOnlySync(
         const statusRowMap = new Map<number, NormalizedMerchantProductStatusRow>();
         const issuesToUpsert: NormalizedMerchantIssueRow[] = [];
         const observations: ProductReconciliationObservation[] = [];
+        const countryObservations: CountryObservation[] = [];
         const seenIssueKeys = new Set<string>();
-        const seenOfferIds = new Set<string>();
+        const seenOfferIds = new Map<string, number | null>();
+        const duplicateProductIds = new Set<number>();
         const observedContextSet = new Set<string>();
         const responseProjected = productsResult.responseProjected === true;
+        const hasProductApiErrors = 'hasApiErrors' in productsResult && productsResult.hasApiErrors === true;
         let unmatchedGoogleProducts = 0;
         let duplicateOfferIdsCount = 0;
+        let malformedProductEntriesCount = 0;
         let incompleteObservationsCount = 0;
         let protoJsonOmittedIssuesCount = 0;
 
@@ -406,18 +422,33 @@ export async function executeMerchantReadOnlySync(
         };
 
         for (const googleProduct of productsResult.products) {
+            if (isMalformedGoogleProductEntry(googleProduct)) {
+                malformedProductEntriesCount += 1;
+                continue;
+            }
+
             const rawOfferId = (googleProduct.offerId || googleProduct.name || '').trim();
-            if (rawOfferId) {
-                if (seenOfferIds.has(rawOfferId)) {
-                    duplicateOfferIdsCount += 1;
-                } else {
-                    seenOfferIds.add(rawOfferId);
-                }
+            const isDuplicateOffer = Boolean(rawOfferId) && seenOfferIds.has(rawOfferId);
+            if (isDuplicateOffer) {
+                duplicateOfferIdsCount += 1;
             }
 
             const mapped = mapGoogleProductToStatusAndIssues(googleProduct, localProducts, accountId, {
                 responseProjected,
             });
+            if (rawOfferId) {
+                if (isDuplicateOffer) {
+                    const prevPid = seenOfferIds.get(rawOfferId);
+                    if (typeof prevPid === 'number' && prevPid > 0) {
+                        duplicateProductIds.add(prevPid);
+                    }
+                    if (typeof mapped.matchedLocalId === 'number' && mapped.matchedLocalId > 0) {
+                        duplicateProductIds.add(mapped.matchedLocalId);
+                    }
+                } else {
+                    seenOfferIds.set(rawOfferId, mapped.matchedLocalId ?? null);
+                }
+            }
             if (mapped.itemLevelIssuesState === 'omitted_protojson') {
                 protoJsonOmittedIssuesCount += 1;
             }
@@ -456,6 +487,13 @@ export async function executeMerchantReadOnlySync(
                     hasCompleteItemLevelIssues: mapped.hasCompleteItemLevelIssues,
                     reportingContexts: mapped.reconcilableReportingContexts,
                 });
+
+                countryObservations.push({
+                    produtoId: mapped.matchedLocalId,
+                    isCompleteObservation: mapped.isCompleteObservation,
+                    destinations: mapped.destinations,
+                    issues: mapped.rawIssues,
+                });
             } else {
                 unmatchedGoogleProducts += 1;
             }
@@ -487,16 +525,62 @@ export async function executeMerchantReadOnlySync(
         }
         const observedContexts = Array.from(observedContextSet).sort();
 
-        const reconciliationPlan = buildGranularReconciliationPlan({
-            hasApiErrors: false,
+        const granularPlan = buildGranularReconciliationPlan({
+            hasApiErrors: hasProductApiErrors,
             paginationComplete: productsResult.complete,
             truncatedByMaxPages: productsResult.truncatedByMaxPages,
+            responseProjected,
+            malformedProductEntriesCount,
+            duplicateProductIds,
+            dataSourcesError,
+            matchedLocalProductsCount: statusRowsToUpsert.length,
             currentAccountId: accountId,
             previousAccountId: integration!.last_synced_account_id ?? null,
             googleProductsCount: productsResult.products.length,
             localActiveProductsCount: localProducts.length,
             observations,
         });
+
+        const countryPlan = buildCountryReconciliationPlan({
+            hasApiErrors: hasProductApiErrors,
+            paginationComplete: productsResult.complete,
+            truncatedByMaxPages: productsResult.truncatedByMaxPages,
+            responseProjected,
+            malformedProductEntriesCount,
+            duplicateProductIds,
+            dataSourcesError,
+            matchedLocalProductsCount: statusRowsToUpsert.length,
+            currentAccountId: accountId,
+            previousAccountId: integration!.last_synced_account_id ?? null,
+            googleProductsCount: productsResult.products.length,
+            localActiveProductsCount: localProducts.length,
+            observations: countryObservations,
+        });
+
+        // F02: Beta operational executor NEVER emits country:null fallback scopes.
+        // Absence of observed countries does NOT authorize resolving countryless/legacy/global issues.
+        let effectiveScopes: GranularReconciliationScope[];
+        let reconciliationEligible: boolean;
+        let reconciliationReason: string;
+
+        if (countryPlan.eligible) {
+            effectiveScopes = countryPlan.scopes.map((s) => ({
+                account_id: s.account_id,
+                scope_key: String(s.produto_id),
+                produto_id: s.produto_id,
+                reporting_context: s.reporting_context,
+                country: s.country,
+            }));
+            reconciliationEligible = true;
+            reconciliationReason = countryPlan.reason;
+        } else {
+            effectiveScopes = [];
+            reconciliationEligible = false;
+            reconciliationReason =
+                countryPlan.scopes.length === 0 && countryPlan.skipped.length === 0 && granularPlan.eligible
+                    ? 'Nenhum país explicitamente observado em destinationStatuses; escopos sem país não autorizam auto-resolução operacional.'
+                    : countryPlan.reason;
+        }
 
         const outcome = classifyMerchantSyncOutcome({
             paginationComplete: productsResult.complete,
@@ -508,6 +592,8 @@ export async function executeMerchantReadOnlySync(
             unmatchedGoogleProductsCount: unmatchedGoogleProducts,
             duplicateOfferIdsCount,
             incompleteObservationsCount,
+            responseProjected,
+            malformedProductEntriesCount,
         });
 
         const durationMs = getDurationMs();
@@ -523,14 +609,20 @@ export async function executeMerchantReadOnlySync(
             matchedLocalProducts: statusRowsToUpsert.length,
             unmatchedGoogleProducts,
             duplicateOfferIdsCount,
+            malformedProductEntriesCount,
+            missingInGoogleCount: Math.max(0, localProducts.length - statusRowsToUpsert.length),
+            responseComplete: outcome.finalStatus === 'succeeded',
             incompleteObservationsCount,
             protoJsonOmittedIssuesCount,
             responseProjected,
             observedContexts,
             openIssuesSynced: issuesToUpsert.length,
-            reconciliationEligible: reconciliationPlan.eligible,
-            reconciliationScopesCount: reconciliationPlan.scopes.length,
-            reconciliationReason: reconciliationPlan.reason,
+            reconciliationEligible,
+            reconciliationScopesCount: effectiveScopes.length,
+            reconciliationReason,
+            countryReconciliationApplied: countryPlan.eligible,
+            countryScopesCount: countryPlan.scopes.length,
+            countrySkippedCount: countryPlan.skipped.length,
             dataSourcesFound: dataSources.length,
             dataSourcesError,
             durationMs,
@@ -544,7 +636,7 @@ export async function executeMerchantReadOnlySync(
             p_account_id: accountId,
             p_statuses: statusRowsToUpsert,
             p_issues: issuesToUpsert,
-            p_reconciliation_scopes: reconciliationPlan.scopes,
+            p_reconciliation_scopes: effectiveScopes,
             p_result_summary: resultSummary,
             p_final_status: outcome.finalStatus,
         });
@@ -565,11 +657,13 @@ export async function executeMerchantReadOnlySync(
                 matchedLocalProducts: 0,
                 unmatchedGoogleProducts: 0,
                 duplicateOfferIdsCount,
+                malformedProductEntriesCount,
                 observedContexts,
                 openIssuesSynced: 0,
                 issuesResolved: 0,
                 ignoredPreserved: 0,
                 reconciliationApplied: false,
+                countryReconciliationApplied: false,
                 reconciliationScopesCount: 0,
                 reconciliationReason: commitRes.data?.reason || 'FENCING_TOKEN_OR_LEASE_LOST',
                 dataSourcesFound: dataSources.length,
@@ -610,13 +704,15 @@ export async function executeMerchantReadOnlySync(
             matchedLocalProducts: statusRowsToUpsert.length,
             unmatchedGoogleProducts,
             duplicateOfferIdsCount,
+            malformedProductEntriesCount,
             observedContexts,
             openIssuesSynced: issuesToUpsert.length,
             issuesResolved,
             ignoredPreserved,
-            reconciliationApplied: reconciliationPlan.scopes.length > 0,
-            reconciliationScopesCount: reconciliationPlan.scopes.length,
-            reconciliationReason: reconciliationPlan.reason,
+            reconciliationApplied: effectiveScopes.length > 0,
+            countryReconciliationApplied: countryPlan.eligible,
+            reconciliationScopesCount: effectiveScopes.length,
+            reconciliationReason,
             dataSourcesFound: dataSources.length,
             durationMs,
             message:

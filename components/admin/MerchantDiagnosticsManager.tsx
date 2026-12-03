@@ -5,6 +5,7 @@ import Image from 'next/image';
 import {
     AlertCircle,
     AlertTriangle,
+    BarChart3,
     CheckCircle2,
     ChevronDown,
     CloudDownload,
@@ -41,9 +42,10 @@ import {
 import type { MerchantFeedDiffReport } from '@/lib/merchant-diff';
 import { getProxiedImageUrl } from '@/utils/imageUrl';
 import Merchant3AlphaPanel from '@/components/admin/Merchant3AlphaPanel';
+import MerchantIntelligenceCenter from '@/components/admin/merchant-intelligence/MerchantIntelligenceCenter';
 
 type FilterStatus = 'all' | MerchantProductStatus;
-type DiagnosticsView = 'diagnostico' | 'logistica' | 'merchant3';
+type DiagnosticsView = 'diagnostico' | 'logistica' | 'merchant3' | 'intelligence';
 type BulkLogisticsFilter =
     | 'all'
     | 'pending_logistics'
@@ -1204,9 +1206,32 @@ export default function MerchantDiagnosticsManager({
                             <CloudDownload size={16} />
                             <span>Merchant 3.0 Alpha (Leitura &amp; Readiness)</span>
                         </button>
+
+                        <button
+                            type="button"
+                            onClick={() => setActiveView('intelligence')}
+                            style={{
+                                padding: '9px 16px',
+                                borderRadius: '8px',
+                                border: activeView === 'intelligence' ? '1px solid #FFA500' : '1px solid #333',
+                                background: activeView === 'intelligence' ? '#FFA500' : '#222',
+                                color: activeView === 'intelligence' ? '#111' : '#e5e7eb',
+                                fontWeight: 700,
+                                fontSize: '0.85rem',
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '8px',
+                            }}
+                        >
+                            <BarChart3 size={16} />
+                            <span>Intelligence Center (Beta)</span>
+                        </button>
                     </div>
 
-                    {activeView === 'merchant3' ? (
+                    {activeView === 'intelligence' ? (
+                        <MerchantIntelligenceCenter onEditProduct={onEditProduct} />
+                    ) : activeView === 'merchant3' ? (
                         <Merchant3AlphaPanel />
                     ) : activeView === 'diagnostico' ? (
                         <>

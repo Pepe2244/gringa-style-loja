@@ -321,6 +321,7 @@ export interface NormalizedMerchantIssueRow {
     scope_key: string;
     account_id: string;
     reporting_context: string;
+    country: string | null;
     issue_key: string;
     source: 'google_merchant_api';
     code: string;
@@ -348,15 +349,30 @@ const FIELD_PROJECTION_QUERY_PARAMS = new Set([
     'mask',
 ]);
 
+/** Normaliza nome de parametro: minusculas, sem '_', '-', '.', '$' e espacos (read_mask, X-Goog-FieldMask, $fields). */
+function normalizeProjectionKey(key: string): string {
+    return key.trim().toLowerCase().replace(/[\s_\-.$]+/g, '');
+}
+
+const NORMALIZED_PROJECTION_KEYS = new Set([
+    ...Array.from(FIELD_PROJECTION_QUERY_PARAMS, normalizeProjectionKey),
+    'xgoogfieldmask',
+    'fieldmasks',
+]);
+
 /**
  * Detecta parâmetros de projeção / field mask que podem omitir campos reais da resposta da API.
+ * Aceita variantes snake_case/kebab-case e ignora caixa (ex.: read_mask, X-Goog-FieldMask).
  */
 export function hasMerchantApiFieldProjection(rawPathOrUrl: string): boolean {
     if (typeof rawPathOrUrl !== 'string' || !rawPathOrUrl.trim()) return false;
     try {
         const parsed = new URL(rawPathOrUrl, MERCHANT_API_BASE_URL);
         for (const key of parsed.searchParams.keys()) {
-            if (FIELD_PROJECTION_QUERY_PARAMS.has(key.trim().toLowerCase())) {
+            if (
+                FIELD_PROJECTION_QUERY_PARAMS.has(key.trim().toLowerCase()) ||
+                NORMALIZED_PROJECTION_KEYS.has(normalizeProjectionKey(key))
+            ) {
                 return true;
             }
         }
@@ -364,6 +380,20 @@ export function hasMerchantApiFieldProjection(rawPathOrUrl: string): boolean {
     } catch {
         return false;
     }
+}
+
+/**
+ * Beta A03: detecta projecao em cabecalhos de requisicao (ex.: X-Goog-FieldMask).
+ */
+export function hasMerchantApiFieldProjectionHeader(
+    headers: Record<string, unknown> | Headers | null | undefined
+): boolean {
+    if (!headers) return false;
+    const keys: string[] =
+        typeof Headers !== 'undefined' && headers instanceof Headers
+            ? Array.from(headers.keys())
+            : Object.keys(headers as Record<string, unknown>);
+    return keys.some((key) => NORMALIZED_PROJECTION_KEYS.has(normalizeProjectionKey(key)));
 }
 
 export function validateMerchantApiRequestTarget(
@@ -768,6 +798,59 @@ function sanitizeCountryList(value: unknown): string[] {
     return Array.from(seen).sort();
 }
 
+const ISO2_COUNTRY_RE = /^[A-Z]{2}$/;
+
+function normalizeIso2Country(value: unknown): string | null {
+    if (typeof value !== 'string') return null;
+    const c = value.trim().toUpperCase();
+    return ISO2_COUNTRY_RE.test(c) ? c : null;
+}
+
+/**
+ * Extrai países ISO-2 explicitamente atribuídos a uma issue dentro de um reportingContext.
+ * Nunca infere países a partir de destinationStatuses.approvedCountries.
+ */
+function extractExplicitIssueCountriesForContext(
+    issue: GoogleMerchantItemIssue,
+    reportingContext: string
+): string[] {
+    const out = new Set<string>();
+    if (Array.isArray(issue.applicableCountries)) {
+        for (const entry of issue.applicableCountries) {
+            const c = normalizeIso2Country(entry);
+            if (c) out.add(c);
+        }
+    }
+    const sev = issue.severity;
+    if (sev && typeof sev === 'object' && Array.isArray(sev.severityPerReportingContext)) {
+        for (const perCtx of sev.severityPerReportingContext) {
+            if (!perCtx || (perCtx.reportingContext ?? '').trim() !== reportingContext) continue;
+            if (Array.isArray(perCtx.disapprovedCountries)) {
+                for (const entry of perCtx.disapprovedCountries) {
+                    const c = normalizeIso2Country(entry);
+                    if (c) out.add(c);
+                }
+            }
+            if (Array.isArray(perCtx.demotedCountries)) {
+                for (const entry of perCtx.demotedCountries) {
+                    const c = normalizeIso2Country(entry);
+                    if (c) out.add(c);
+                }
+            }
+        }
+    }
+    return Array.from(out).sort();
+}
+
+/**
+ * Detecta entradas malformadas na lista `products` da Google Merchant API:
+ * não é plain object ou não possui nem `offerId` nem `name` válidos.
+ */
+export function isMalformedGoogleProductEntry(value: unknown): boolean {
+    if (!isPlainObject(value)) return true;
+    return !isNonEmptyString(value.offerId) && !isNonEmptyString(value.name);
+}
+
 function isValidDestinationStatusEntry(entry: unknown): entry is GoogleMerchantDestinationStatus {
     if (!isPlainObject(entry)) return false;
     if (!isNonEmptyString(entry.reportingContext)) return false;
@@ -1166,6 +1249,7 @@ export function mapGoogleProductToStatusAndIssues(
     statusRow: NormalizedMerchantProductStatusRow | null;
     issues: NormalizedMerchantIssueRow[];
     matchedLocalId: number | null;
+    isMalformedProductEntry: boolean;
     hasProductStatus: boolean;
     hasValidDestinationStatuses: boolean;
     hasCompleteItemLevelIssues: boolean;
@@ -1174,14 +1258,20 @@ export function mapGoogleProductToStatusAndIssues(
     destinationStatusesState: DestinationStatusesFieldState;
     itemLevelIssuesState: ItemLevelIssuesFieldState;
     destinationSummary: NormalizedDestinationStatusesSummary;
+    destinations: GoogleMerchantDestinationStatus[];
+    rawIssues: GoogleMerchantItemIssue[];
     observedReportingContexts: string[];
     reconcilableReportingContexts: string[];
 } {
-    const offerId = (googleProduct.offerId || '').trim();
+    const isMalformedProductEntry = isMalformedGoogleProductEntry(googleProduct);
+    const safeProduct = isPlainObject(googleProduct)
+        ? (googleProduct as GoogleMerchantProductRecord)
+        : ({} as GoogleMerchantProductRecord);
+    const offerId = typeof safeProduct.offerId === 'string' ? safeProduct.offerId.trim() : '';
     const cleanAccountId = accountId.trim().replace(/^accounts\//, '');
     const matchedLocalId = resolveOfferIdToLocalProductId(offerId, localProducts);
 
-    const normalizedStatus = normalizeGoogleProductStatus(googleProduct.productStatus, options);
+    const normalizedStatus = normalizeGoogleProductStatus(safeProduct.productStatus, options);
     const {
         hasProductStatus,
         hasValidDestinationStatuses,
@@ -1202,7 +1292,7 @@ export function mapGoogleProductToStatusAndIssues(
         const attribute = issue.attribute || issue.type?.canonicalAttribute || null;
         const contexts = extractIssueReportingContexts(issue);
 
-        return contexts.map(({ reportingContext, severity }) => {
+        return contexts.flatMap(({ reportingContext, severity }) => {
             const rawCode =
                 issue.code ||
                 issue.type?.code ||
@@ -1213,28 +1303,36 @@ export function mapGoogleProductToStatusAndIssues(
                     .slice(0, 70);
 
             const code = matchedLocalId ? rawCode : `${rawCode}__${(offerId || 'unmatched').slice(0, 32)}`;
-            const issueKey = buildMerchantIssueKey({
-                accountId: cleanAccountId || 'default',
-                scopeKey,
-                reportingContext,
-                attribute,
-                code,
-            });
+            const explicitCountries = extractExplicitIssueCountriesForContext(issue, reportingContext);
+            const targetCountries: Array<string | null> =
+                explicitCountries.length > 0 ? explicitCountries : [null];
 
-            return {
-                produto_id: matchedLocalId,
-                scope_key: scopeKey,
-                account_id: cleanAccountId,
-                reporting_context: reportingContext,
-                issue_key: issueKey,
-                source: 'google_merchant_api' as const,
-                code,
-                severity,
-                attribute,
-                title: issue.description || `Pendência Google (${reportingContext})`,
-                detail: issue.detail || (offerId ? `Offer ID no Google: ${offerId}` : null),
-                resolution_hint: issue.resolution || issue.documentation || null,
-            };
+            return targetCountries.map((country) => {
+                const issueKey = buildMerchantIssueKey({
+                    accountId: cleanAccountId || 'default',
+                    scopeKey,
+                    reportingContext,
+                    country,
+                    attribute,
+                    code,
+                });
+
+                return {
+                    produto_id: matchedLocalId,
+                    scope_key: scopeKey,
+                    account_id: cleanAccountId,
+                    reporting_context: reportingContext,
+                    country,
+                    issue_key: issueKey,
+                    source: 'google_merchant_api' as const,
+                    code,
+                    severity,
+                    attribute,
+                    title: issue.description || `Pendência Google (${reportingContext})`,
+                    detail: issue.detail || (offerId ? `Offer ID no Google: ${offerId}` : null),
+                    resolution_hint: issue.resolution || issue.documentation || null,
+                };
+            });
         });
     });
 
@@ -1290,6 +1388,7 @@ export function mapGoogleProductToStatusAndIssues(
             statusRow: null,
             issues: normalizedIssues,
             matchedLocalId: null,
+            isMalformedProductEntry,
             hasProductStatus,
             hasValidDestinationStatuses,
             hasCompleteItemLevelIssues,
@@ -1298,6 +1397,8 @@ export function mapGoogleProductToStatusAndIssues(
             destinationStatusesState,
             itemLevelIssuesState,
             destinationSummary,
+            destinations,
+            rawIssues,
             observedReportingContexts,
             reconcilableReportingContexts: [],
         };
@@ -1305,6 +1406,7 @@ export function mapGoogleProductToStatusAndIssues(
 
     return {
         matchedLocalId,
+        isMalformedProductEntry,
         hasProductStatus,
         hasValidDestinationStatuses,
         hasCompleteItemLevelIssues,
@@ -1313,23 +1415,25 @@ export function mapGoogleProductToStatusAndIssues(
         destinationStatusesState,
         itemLevelIssuesState,
         destinationSummary,
+        destinations,
+        rawIssues,
         observedReportingContexts,
         reconcilableReportingContexts,
         statusRow: {
             produto_id: matchedLocalId,
             account_id: cleanAccountId,
             google_offer_id: offerId || String(matchedLocalId),
-            google_product_name: googleProduct.name || null,
+            google_product_name: typeof safeProduct.name === 'string' ? safeProduct.name || null : null,
             approval_status: approvalStatus,
             destination_statuses: destinations,
             item_issues_count: normalizedIssues.length,
             raw_status_summary: {
-                feedLabel: googleProduct.feedLabel || null,
-                contentLanguage: googleProduct.contentLanguage || null,
-                dataSource: googleProduct.dataSource || null,
-                creationDate: googleProduct.productStatus?.creationDate || null,
-                lastUpdateDate: googleProduct.productStatus?.lastUpdateDate || null,
-                googleExpirationDate: googleProduct.productStatus?.googleExpirationDate || null,
+                feedLabel: safeProduct.feedLabel || null,
+                contentLanguage: safeProduct.contentLanguage || null,
+                dataSource: safeProduct.dataSource || null,
+                creationDate: safeProduct.productStatus?.creationDate || null,
+                lastUpdateDate: safeProduct.productStatus?.lastUpdateDate || null,
+                googleExpirationDate: safeProduct.productStatus?.googleExpirationDate || null,
                 observedContexts: destinationSummary.observedContexts,
                 approvedCountriesByContext: destinationSummary.approvedCountriesByContext,
                 pendingCountriesByContext: destinationSummary.pendingCountriesByContext,

@@ -57,6 +57,7 @@ export function buildMerchantIssueKey(params: {
     accountId: string;
     scopeKey: string;
     reportingContext?: string | null;
+    country?: string | null;
     attribute?: string | null;
     code: string;
 }): string {
@@ -68,13 +69,23 @@ export function buildMerchantIssueKey(params: {
             .replace(/^_+|_+$/g, '')
             .slice(0, maxLen) || fallback;
 
-    return [
+    const parts = [
         clean(params.accountId, 'default', 24),
         clean(params.scopeKey, 'global', 32),
         clean(params.reportingContext, 'GENERAL', 32),
         clean(params.attribute, 'general', 40),
         clean(params.code, 'issue', 80),
-    ].join('::');
+    ];
+
+    const normalizedCountry =
+        typeof params.country === 'string' && /^[A-Za-z]{2}$/.test(params.country.trim())
+            ? params.country.trim().toLowerCase()
+            : null;
+    if (normalizedCountry) {
+        parts.push(normalizedCountry);
+    }
+
+    return parts.join('::');
 }
 
 export interface GranularReconciliationScope {
@@ -82,6 +93,7 @@ export interface GranularReconciliationScope {
     scope_key: string;
     produto_id: number;
     reporting_context: string;
+    country?: string | null;
 }
 
 export interface ProductReconciliationObservation {
@@ -106,12 +118,27 @@ export function buildGranularReconciliationPlan(params: {
     hasApiErrors?: boolean;
     paginationComplete: boolean;
     truncatedByMaxPages: boolean;
+    /** Beta A03: resposta com projecao/field mask nunca autoriza reconciliacao. */
+    responseProjected?: boolean;
+    /** Gate 1.1 F03: entradas malformadas impedem comprovar completude. */
+    malformedProductEntriesCount?: number;
+    /** Gate 1.1 F03: produtos afetados por offerId duplicado permanecem bloqueados. */
+    duplicateProductIds?: ReadonlySet<number> | readonly number[];
+    dataSourcesError?: boolean;
+    matchedLocalProductsCount?: number;
     currentAccountId: string;
     previousAccountId?: string | null;
     googleProductsCount: number;
     localActiveProductsCount: number;
     observations: readonly ProductReconciliationObservation[];
 }): GranularReconciliationPlan {
+    if (params.responseProjected === true) {
+        return {
+            eligible: false,
+            scopes: [],
+            reason: 'Resposta projetada (fields/readMask/fieldMask) não comprova ausência de issues; reconciliação bloqueada.',
+        };
+    }
     if (params.hasApiErrors) {
         return {
             eligible: false,
@@ -125,6 +152,14 @@ export function buildGranularReconciliationPlan(params: {
             eligible: false,
             scopes: [],
             reason: 'Consulta paginada incompleta ou limitada por maxPages; reconciliação granular suspensa.',
+        };
+    }
+
+    if ((params.malformedProductEntriesCount ?? 0) > 0) {
+        return {
+            eligible: false,
+            scopes: [],
+            reason: `Consulta contém ${params.malformedProductEntriesCount} entrada(s) de produto malformada(s); reconciliação granular bloqueada.`,
         };
     }
 
@@ -153,6 +188,18 @@ export function buildGranularReconciliationPlan(params: {
         };
     }
 
+    if (
+        params.localActiveProductsCount > 0 &&
+        params.matchedLocalProductsCount !== undefined &&
+        params.matchedLocalProductsCount === 0
+    ) {
+        return {
+            eligible: false,
+            scopes: [],
+            reason: 'Nenhum produto local foi associado na resposta; reconciliação granular bloqueada.',
+        };
+    }
+
     const incompleteProductIds = new Set<number>();
     for (const obs of params.observations) {
         if (
@@ -164,6 +211,9 @@ export function buildGranularReconciliationPlan(params: {
             incompleteProductIds.add(obs.produtoId);
         }
     }
+    const duplicateProductIds = new Set<number>(
+        params.duplicateProductIds ? Array.from(params.duplicateProductIds) : []
+    );
 
     const seenScopeKeys = new Set<string>();
     const scopes: GranularReconciliationScope[] = [];
@@ -175,7 +225,8 @@ export function buildGranularReconciliationPlan(params: {
             obs.produtoId <= 0 ||
             !obs.hasProductStatus ||
             obs.hasCompleteItemLevelIssues !== true ||
-            incompleteProductIds.has(obs.produtoId)
+            incompleteProductIds.has(obs.produtoId) ||
+            duplicateProductIds.has(obs.produtoId)
         ) {
             continue;
         }
@@ -351,7 +402,9 @@ export type MerchantPartialReason =
     | 'EMPTY_GOOGLE_RESPONSE_WITH_LOCAL_CATALOG'
     | 'INCOMPLETE_PRODUCT_STATUS_OR_ISSUES'
     | 'UNMATCHED_GOOGLE_PRODUCTS'
-    | 'DUPLICATE_OFFER_IDS';
+    | 'DUPLICATE_OFFER_IDS'
+    | 'RESPONSE_PROJECTED'
+    | 'MALFORMED_PRODUCT_ENTRIES';
 
 export interface MerchantSyncOutcomeClassification {
     finalStatus: MerchantSyncFinalStatus;
@@ -373,8 +426,17 @@ export function classifyMerchantSyncOutcome(params: {
     unmatchedGoogleProductsCount: number;
     duplicateOfferIdsCount: number;
     incompleteObservationsCount: number;
+    responseProjected?: boolean;
+    malformedProductEntriesCount?: number;
 }): MerchantSyncOutcomeClassification {
     const partialReasons: MerchantPartialReason[] = [];
+
+    if (params.responseProjected === true) {
+        partialReasons.push('RESPONSE_PROJECTED');
+    }
+    if ((params.malformedProductEntriesCount ?? 0) > 0) {
+        partialReasons.push('MALFORMED_PRODUCT_ENTRIES');
+    }
 
     if (!params.paginationComplete) {
         partialReasons.push('PAGINATION_INCOMPLETE');

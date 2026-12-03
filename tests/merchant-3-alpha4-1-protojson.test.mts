@@ -623,18 +623,21 @@ test('Alpha.4.1 Casos 16, 17, 18 & 19: reconciliacao segura em FREE_LISTINGS, pr
     assert.equal(res.status, 'succeeded');
     assert.equal(res.issuesResolved, 2);
     assert.equal(res.ignoredPreserved, 1);
+    // Beta B01: approvedCountries: ['BR'] agora emite escopo granular com country: 'BR'
     assert.deepEqual(sentScopes, [
         {
             account_id: REAL_ACCOUNT_ID,
             scope_key: '28',
             produto_id: 28,
             reporting_context: 'FREE_LOCAL_LISTINGS',
+            country: 'BR',
         },
         {
             account_id: REAL_ACCOUNT_ID,
             scope_key: '28',
             produto_id: 28,
             reporting_context: 'FREE_LISTINGS',
+            country: 'BR',
         },
     ]);
     assert.equal(

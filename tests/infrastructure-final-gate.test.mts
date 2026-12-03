@@ -334,13 +334,15 @@ test('Infra Gate: Alpha.4 congelada, historico genuino de 11 migrations alinhado
     assert.equal(fs.existsSync(path.join(ROOT, 'supabase', 'migration-archive', '20261030000000_consolidated_schema_and_policies.sql')), true);
 
     const activeMigrations = fs.readdirSync(path.join(ROOT, 'supabase', 'migrations')).sort();
-    assert.equal(activeMigrations.length, 11);
+    // 11 migrations historicas congeladas + 1 migration incremental Merchant 3.0 Beta
+    assert.equal(activeMigrations.length, 12);
     assert.equal(activeMigrations.includes('alpha3_baseline_candidate.sql'), false);
     assert.equal(activeMigrations.includes('20261030000000_consolidated_schema_and_policies.sql'), false);
     assert.equal(activeMigrations.includes('20261005000100_secure_admin_rls.sql'), true);
     assert.equal(activeMigrations.includes('20261006000100_atomic_raffle_operations.sql'), true);
     assert.equal(activeMigrations.includes('20261014000100_fix_raffle_multi_prize_draw.sql'), true);
     assert.equal(activeMigrations.includes('20261207000000_security_hotfix_1_2_storage.sql'), true);
+    assert.equal(activeMigrations.includes('20261208000000_merchant_3_0_beta_intelligence.sql'), true);
 
     const baselineSql = readProjectFile('supabase/baseline-candidates/alpha3_baseline_candidate.sql');
     assert.doesNotMatch(baselineSql, /sb_secret_|ya29\.|-----BEGIN [A-Z ]*PRIVATE KEY-----/);
