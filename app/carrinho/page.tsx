@@ -22,7 +22,8 @@ import { getCanonicalProductSlug } from '@/utils/slugify';
 import { buildWhatsAppUrl } from '@/lib/site-config';
 import { createOrderRecord } from '@/app/actions/checkout';
 import { formatCpf, isValidCpf } from '@/lib/validation';
-import { trackBeginCheckout, trackEvent } from '@/utils/analytics';
+import { trackBeginCheckout, trackEvent, trackMerchantFunnelEvent } from '@/utils/analytics';
+import { checkoutAnalyticsAttribution } from '@/utils/analytics-attribution';
 import { motion, AnimatePresence } from 'framer-motion';
 
 interface ShippingOption {
@@ -191,10 +192,34 @@ export default function CartPage() {
         }
     };
 
+    const getPrecoFinal = useCallback((p: Product) => {
+        const promoActive = isProductPromoActive(p);
+        const promoPrice = (promoActive && p.preco_promocional && p.preco_promocional > 0 && p.preco_promocional < p.preco)
+            ? p.preco_promocional
+            : p.preco;
+
+        if (paymentMethod === 'PIX' && p.preco_pix && p.preco_pix > 0 && p.preco_pix < p.preco) {
+            return Math.min(p.preco_pix, promoPrice);
+        }
+        return promoPrice;
+    }, [paymentMethod]);
+
+    const removeTrackedItem = (index: number) => {
+        const removed = useCartStore.getState().items[index];
+        removeItem(index);
+        const product = products.find(item => item.id === removed?.produto_id);
+        if (removed && product) {
+            trackMerchantFunnelEvent('remove_from_cart', 'checkout_carrinho', [{
+                item_id: String(product.id), item_name: product.nome, quantity: removed.quantidade,
+                price: getPrecoFinal(product), item_variant: removed.variante?.opcao,
+            }]);
+        }
+    };
+
     const confirmDelete = () => {
         if (itemToDelete === null) return;
 
-        removeItem(itemToDelete);
+        removeTrackedItem(itemToDelete);
         setItemToDelete(null);
         setQtyDrafts({});
 
@@ -212,18 +237,6 @@ export default function CartPage() {
             setSelectedShipping(null);
         }
     };
-
-    const getPrecoFinal = useCallback((p: Product) => {
-        const promoActive = isProductPromoActive(p);
-        const promoPrice = (promoActive && p.preco_promocional && p.preco_promocional > 0 && p.preco_promocional < p.preco)
-            ? p.preco_promocional
-            : p.preco;
-
-        if (paymentMethod === 'PIX' && p.preco_pix && p.preco_pix > 0 && p.preco_pix < p.preco) {
-            return Math.min(p.preco_pix, promoPrice);
-        }
-        return promoPrice;
-    }, [paymentMethod]);
 
     const calculateSubtotal = useCallback(() => {
         return items.reduce((total, item) => {
@@ -327,9 +340,11 @@ export default function CartPage() {
                 return;
             }
             const shipData = await shipRes.json();
+            if (controller.signal.aborted) return;
             if (Array.isArray(shipData) && shipData.length > 0) {
                 setShippingOptions(shipData);
                 setSelectedShipping(shipData[0]);
+                trackMerchantFunnelEvent('shipping_quote', 'checkout_carrinho');
             } else {
                 showToast('Nenhuma opção de frete disponível para este CEP.', 'error');
             }
@@ -626,6 +641,7 @@ export default function CartPage() {
 
             // Registra o pedido no banco de dados e incrementa o uso do cupom caso utilizado
             const orderResult = await createOrderRecord({
+                analyticsAttribution: checkoutAnalyticsAttribution(),
                 clienteNome: clientName,
                 clienteCpf: clientCpf.trim() || undefined,
                 enderecoEntrega: hasShippingAddress ? {
@@ -657,33 +673,7 @@ export default function CartPage() {
 
             const orderIdentifier = orderResult.codigoPedido || '';
 
-            if (typeof window !== 'undefined') {
-                if (typeof (window as any).trackAnalyticsEvent === 'function') {
-                    (window as any).trackAnalyticsEvent({
-                        event: 'conversion',
-                        category: 'ecommerce',
-                        action: 'purchase',
-                        label: orderIdentifier || 'checkout_carrinho',
-                        value: finalTotal,
-                        customParameters: {
-                            currency: 'BRL',
-                            transaction_id: orderIdentifier,
-                            shipping: shippingAmount,
-                            coupon: quote.cupom || appliedCoupon?.codigo || undefined,
-                            items: analyticsItems,
-                        },
-                    });
-                } else if (typeof (window as any).gtag === 'function') {
-                    (window as any).gtag('event', 'purchase', {
-                        transaction_id: orderIdentifier,
-                        currency: 'BRL',
-                        value: finalTotal,
-                        shipping: shippingAmount,
-                        coupon: quote.cupom || appliedCoupon?.codigo || undefined,
-                        items: analyticsItems,
-                    });
-                }
-            }
+            trackMerchantFunnelEvent('generate_lead', 'checkout_carrinho', analyticsItems);
 
             const formatCurrency = (value: number) => value.toFixed(2).replace('.', ',');
             let message = `Olá, Gringa Style! 👋\n\nMeu nome é *${clientName}* e eu gostaria de finalizar meu pedido${orderIdentifier ? ` (*${orderIdentifier}*)` : ''}:\n`;
@@ -726,6 +716,7 @@ export default function CartPage() {
             message += `Aguardo as instruções finais!`;
 
             const whatsappUrl = buildWhatsAppUrl(message);
+            trackMerchantFunnelEvent('whatsapp_click', 'checkout_carrinho');
             window.location.href = whatsappUrl;
         } catch (error) {
             showToast(error instanceof Error ? error.message : 'Não foi possível validar o pedido.', 'error');
@@ -816,7 +807,7 @@ export default function CartPage() {
                                         Este item (ID #{item.produto_id}) não está mais disponível.
                                     </div>
                                     <button
-                                        onClick={() => removeItem(index)}
+                                        onClick={() => removeTrackedItem(index)}
                                         style={{ padding: '8px 14px', borderRadius: '6px', border: 'none', backgroundColor: '#dc3545', color: 'white', cursor: 'pointer', fontWeight: 'bold', flexShrink: 0 }}
                                     >
                                         Remover

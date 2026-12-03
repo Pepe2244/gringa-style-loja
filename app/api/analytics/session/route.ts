@@ -34,6 +34,9 @@ function getBrazilDateString(d: Date = new Date()): string {
 }
 
 export async function POST(request: NextRequest) {
+    if (request.cookies.get('cookie-consent')?.value !== 'true') {
+        return NextResponse.json({ error: 'Analytics sem consentimento.' }, { status: 403 });
+    }
     try {
         const body: unknown = await request.json();
         if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -81,6 +84,7 @@ export async function POST(request: NextRequest) {
                 { status: 400 }
             );
         }
+        sessionData.events = sessionData.events.filter(event => event.event !== 'purchase' && event.action !== 'purchase');
         const supabase = createSupabaseAdminClient();
 
         // Verificar se a sessão já foi registrada anteriormente (ex: eventos de visibilitychange ou heartbeat)
@@ -206,17 +210,13 @@ async function updateAggregatedMetrics(
             .map(e => String(e.label || 'unknown').slice(0, 150).trim())
             .filter(p => !FORBIDDEN_KEYS.has(p) && p.length > 0);
 
-        const hasConversion = sessionData.events.some(e =>
-            e.category === 'ecommerce' && ['purchase', 'add_to_cart', 'checkout', 'begin_checkout'].includes(e.action)
-        );
-
         const { error: rpcError } = await (supabase as any).rpc('increment_daily_metrics', {
             p_date: getBrazilDateString(),
             p_is_new_session: isNewSession,
             p_page_views: Number(sessionData.pageViews) || 1,
             p_duration: Number(sessionData.duration) || 0,
             p_device_type: sessionData.deviceType || 'desktop',
-            p_has_conversion: hasConversion,
+            p_has_conversion: false,
             p_pages: pagesList,
         });
 
@@ -295,13 +295,6 @@ async function updateAggregatedMetrics(
                 const page = FORBIDDEN_KEYS.has(rawPage) ? 'safe_unknown' : (rawPage || 'unknown');
                 metrics.top_pages[page] = (Number(metrics.top_pages[page]) || 0) + 1;
             });
-
-            // Verificar conversões de funil (calculado ponderadamente sobre o total de sessões)
-            const hasConversion = sessionData.events.some(e =>
-                e.category === 'ecommerce' && ['purchase', 'add_to_cart', 'checkout', 'begin_checkout'].includes(e.action)
-            );
-            const conversionScore = hasConversion ? 1 : 0;
-            metrics.conversion_rate = (((Number(metrics.conversion_rate) || 0) * (currentTotalSessions - 1)) + conversionScore) / currentTotalSessions;
 
             // Salvar ou atualizar métricas
             const { error: upsertError } = await supabase

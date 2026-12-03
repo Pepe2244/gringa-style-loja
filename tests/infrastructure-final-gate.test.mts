@@ -302,7 +302,7 @@ test('Infra Gate: Security Hotfix 1.2 SQL e Rollback implementam H01/H02/H03 e n
     assert.doesNotMatch(rollbackExecSql, /WITH\s+CHECK\s*\(\s*true\s*\)/i);
 });
 
-test('Infra Gate: Alpha.4 congelada, historico genuino de 11 migrations alinhado e baseline fora de supabase/migrations/', () => {
+test('Infra Gate: Alpha.4 congelada, historico genuino de 12 migrations alinhado e baseline fora de supabase/migrations/', () => {
     const sha256 = (rel: string) =>
         createHash('sha256').update(fs.readFileSync(path.join(ROOT, rel))).digest('hex').toUpperCase();
 
@@ -334,8 +334,19 @@ test('Infra Gate: Alpha.4 congelada, historico genuino de 11 migrations alinhado
     assert.equal(fs.existsSync(path.join(ROOT, 'supabase', 'migration-archive', '20261030000000_consolidated_schema_and_policies.sql')), true);
 
     const activeMigrations = fs.readdirSync(path.join(ROOT, 'supabase', 'migrations')).sort();
-    // 11 migrations historicas congeladas + 1 migration incremental Merchant 3.0 Beta
-    assert.equal(activeMigrations.length, 12);
+    const baseline = '4f2f8efa2025bc11b6b25272cfb1db6278090942';
+    const original = execFileSync('git', ['ls-tree', '--name-only', baseline + ':supabase/migrations'], { encoding: 'utf8' })
+        .trim().split(/\r?\n/).sort();
+    assert.equal(original.length, 12);
+    assert.deepEqual(activeMigrations.filter((name) => name <= original.at(-1)!), original);
+    const historicalDiff = execFileSync('git', ['diff', '--name-only', baseline, '--',
+        ...original.map((name) => 'supabase/migrations/' + name)], { encoding: 'utf8' }).trim();
+    assert.equal(historicalDiff, '');
+    const rollbacks = fs.readdirSync(path.join(ROOT, 'supabase', 'rollbacks'));
+    for (const name of activeMigrations.slice(original.length)) {
+        assert.ok(/^\d{14}_[a-z0-9_]+\.sql$/.test(name));
+        assert.ok(rollbacks.some((rollback) => rollback.startsWith(name.slice(0, 14) + '_')));
+    }
     assert.equal(activeMigrations.includes('alpha3_baseline_candidate.sql'), false);
     assert.equal(activeMigrations.includes('20261030000000_consolidated_schema_and_policies.sql'), false);
     assert.equal(activeMigrations.includes('20261005000100_secure_admin_rls.sql'), true);

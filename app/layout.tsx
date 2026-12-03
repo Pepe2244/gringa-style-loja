@@ -19,6 +19,7 @@ import {
 import ScrollToTop from "@/components/ScrollToTop";
 import PWAManager from "@/components/PWAManager";
 import { siteConfig } from "@/lib/site-config";
+import { resolveMerchantRcFlags } from "@/lib/merchant-rc/flags";
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteConfig.appUrl),
@@ -138,7 +139,7 @@ export default function RootLayout({
         )}
       </head>
       <body className="antialiased">
-        <GoogleAnalyticsOptimized gaId={siteConfig.analytics.gaId} />
+        <GoogleAnalyticsOptimized gaId={siteConfig.analytics.gaId} merchantFunnelEnabled={resolveMerchantRcFlags().conversions} />
         <LocalBusinessSchema />
         <WebSiteSchema />
         <OrganizationSchema />

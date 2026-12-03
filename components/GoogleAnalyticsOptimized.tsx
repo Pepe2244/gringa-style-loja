@@ -1,104 +1,94 @@
 'use client';
 
-import Script from 'next/script';
-import { useEffect } from 'react';
-import { flushPendingEvents } from '@/utils/analytics';
+import { useEffect, useRef } from 'react';
+import { usePathname } from 'next/navigation';
+import { flushPendingEvents, trackEvent } from '@/utils/analytics';
+import { clearAnalyticsAttribution, hasAnalyticsConsent, refreshAnalyticsAttribution } from '@/utils/analytics-attribution';
 
 interface Props {
-  gaId: string;
+    gaId: string;
+    merchantFunnelEnabled: boolean;
 }
 
 declare global {
-  interface Window {
-    dataLayer?: unknown[];
-    gtag?: (...args: unknown[]) => void;
-    _gtmLoaded?: boolean;
-  }
+    interface Window {
+        dataLayer?: unknown[];
+        gtag?: (...args: unknown[]) => void;
+        _gtmLoaded?: boolean;
+        merchantFunnelEnabled?: boolean;
+    }
 }
 
-export default function GoogleAnalyticsOptimized({ gaId }: Props) {
-  useEffect(() => {
-    if (!gaId || typeof window === 'undefined' || window._gtmLoaded) return;
+export default function GoogleAnalyticsOptimized({ gaId, merchantFunnelEnabled }: Props) {
+    const pathname = usePathname();
+    const lastPage = useRef<string | null>(null);
 
-    const getConsentCookie = () => {
-      try {
-        const fromCookie = document.cookie
-          .split('; ')
-          .find((cookie) => cookie.startsWith('cookie-consent='))
-          ?.split('=')[1];
-        if (fromCookie) return fromCookie;
-        return localStorage.getItem('cookie-consent');
-      } catch {
-        return null;
-      }
-    };
+    useEffect(() => {
+        window.merchantFunnelEnabled = merchantFunnelEnabled;
+        const disableKey = 'ga-disable-' + gaId;
+        const setDisabled = (disabled: boolean) => Object.assign(window, { [disableKey]: disabled });
 
-    const loadGTM = () => {
-      if (window._gtmLoaded) return;
-      if (getConsentCookie() === 'false') return;
-      window._gtmLoaded = true;
+        const record = () => {
+            if (!/^G-[A-Z0-9]{4,20}$/.test(gaId) || !hasAnalyticsConsent() || !pathname
+                || pathname === '/admin' || pathname.startsWith('/admin/')) {
+                setDisabled(true);
+                return;
+            }
+            setDisabled(false);
 
-      const script = document.createElement('script');
-      script.src = `https://www.googletagmanager.com/gtag/js?id=${gaId}`;
-      script.async = true;
-      script.onload = () => flushPendingEvents();
-      document.head.appendChild(script);
-    };
+            const location = new URL(pathname, window.location.origin).href;
+            if (!window._gtmLoaded) {
+                window._gtmLoaded = true;
+                window.dataLayer ??= [];
+                window.gtag ??= function () {
+                    // The Google tag reference uses the arguments object for this data-layer command.
+                    // eslint-disable-next-line prefer-rest-params
+                    window.dataLayer?.push(arguments);
+                };
+                window.gtag('js', new Date());
+                window.gtag('consent', 'default', {
+                    analytics_storage: 'granted',
+                    ad_storage: 'denied',
+                    ad_user_data: 'denied',
+                    ad_personalization: 'denied',
+                });
+                window.gtag('config', gaId, {
+                    send_page_view: false,
+                    page_location: location,
+                    page_referrer: '',
+                    allow_google_signals: false,
+                    allow_ad_personalization_signals: false,
+                });
+                const script = document.createElement('script');
+                script.src = 'https://www.googletagmanager.com/gtag/js?id=' + gaId;
+                script.async = true;
+                document.head.appendChild(script);
+            }
+            window.gtag?.('consent', 'update', { analytics_storage: 'granted' });
+            if (lastPage.current !== pathname) {
+                lastPage.current = pathname;
+                window.gtag?.('set', { page_location: location, page_referrer: '' });
+                trackEvent('page_view', { page_location: location, page_referrer: '' });
+            }
+            if (merchantFunnelEnabled) refreshAnalyticsAttribution(gaId);
+            flushPendingEvents();
+        };
+        const revoke = () => {
+            setDisabled(true);
+            lastPage.current = null;
+            clearAnalyticsAttribution();
+            flushPendingEvents();
+            window.gtag?.('consent', 'update', { analytics_storage: 'denied' });
+        };
 
-    const onUserInteraction = () => {
-      loadGTM();
-      cleanupListeners();
-    };
+        record();
+        window.addEventListener('cookieConsentGranted', record);
+        window.addEventListener('cookieConsentDenied', revoke);
+        return () => {
+            window.removeEventListener('cookieConsentGranted', record);
+            window.removeEventListener('cookieConsentDenied', revoke);
+        };
+    }, [gaId, pathname, merchantFunnelEnabled]);
 
-    const onConsentGranted = () => {
-      loadGTM();
-      cleanupListeners();
-    };
-
-    const cleanupListeners = () => {
-      window.removeEventListener('scroll', onUserInteraction);
-      window.removeEventListener('mousemove', onUserInteraction);
-      window.removeEventListener('touchstart', onUserInteraction);
-      window.removeEventListener('keydown', onUserInteraction);
-      window.removeEventListener('click', onUserInteraction);
-      window.removeEventListener('cookieConsentGranted', onConsentGranted);
-    };
-
-    window.addEventListener('scroll', onUserInteraction, { passive: true, once: true });
-    window.addEventListener('mousemove', onUserInteraction, { passive: true, once: true });
-    window.addEventListener('touchstart', onUserInteraction, { passive: true, once: true });
-    window.addEventListener('keydown', onUserInteraction, { passive: true, once: true });
-    window.addEventListener('click', onUserInteraction, { passive: true, once: true });
-    window.addEventListener('cookieConsentGranted', onConsentGranted, { once: true });
-
-    if (window.gtag) {
-      flushPendingEvents();
-    }
-
-    // Fallback por timer para usuários que não interagirem imediatamente
-    const timerId = setTimeout(loadGTM, 8500);
-
-    return () => {
-      cleanupListeners();
-      clearTimeout(timerId);
-    };
-  }, [gaId]);
-
-  if (!gaId) return null;
-
-  return (
-    <Script
-      id="_next-ga-init"
-      strategy="afterInteractive"
-      onReady={() => flushPendingEvents()}
-      dangerouslySetInnerHTML={{
-        __html: `
-          window['dataLayer'] = window['dataLayer'] || [];
-          function gtag(){window['dataLayer'].push(arguments);}
-          gtag('js', new Date());
-          gtag('config', '${gaId}', { page_path: window.location.pathname });
-        `,
-      }}
-    />
-  );
+    return null;
 }

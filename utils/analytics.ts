@@ -3,24 +3,22 @@
  * Centraliza todos os eventos de tracking para Google Analytics
  */
 
-const pendingEvents: Array<{ eventName: string; params?: Record<string, any> }> = [];
+import { hasAnalyticsConsent } from './analytics-attribution.ts';
 
-export const trackEvent = (eventName: string, params?: Record<string, any>) => {
-    const payload = { eventName, params: params || {} };
-    if (typeof window !== 'undefined' && (window as any).gtag) {
-        (window as any).gtag('event', eventName, params || {});
-    } else {
-        pendingEvents.push(payload);
-    }
+const pendingEvents: Array<{ eventName: string; params: Record<string, unknown> }> = [];
+
+export const trackEvent = (eventName: string, params: Record<string, unknown> = {}) => {
+    if (typeof window === 'undefined' || !hasAnalyticsConsent() || eventName === 'purchase'
+        || window.location?.pathname.startsWith('/admin')) return;
+    if (window.gtag) window.gtag('event', eventName, params);
+    else if (pendingEvents.length < 50) pendingEvents.push({ eventName, params });
 };
 
 export const flushPendingEvents = () => {
-    if (typeof window === 'undefined' || !(window as any).gtag) return;
-    while (pendingEvents.length > 0) {
-        const next = pendingEvents.shift();
-        if (next) {
-            (window as any).gtag('event', next.eventName, next.params || {});
-        }
+    if (!hasAnalyticsConsent()) pendingEvents.length = 0;
+    if (typeof window === 'undefined' || !window.gtag) return;
+    for (const event of pendingEvents.splice(0)) {
+        trackEvent(event.eventName, event.params);
     }
 };
 
@@ -68,7 +66,7 @@ export const trackScrollDepth = (pageSection: string, depth: number) => {
 
 export const trackSearchQuery = (query: string, resultsCount: number) => {
     trackEvent('search_query', {
-        search_term: query,
+        query_length: query.length,
         results_count: resultsCount,
         timestamp: new Date().toISOString()
     });
@@ -92,36 +90,24 @@ export const trackVariantSelection = (productId: number, productName: string, va
     });
 };
 
-export const trackCouponApplication = (couponCode: string, discountAmount: number, success: boolean) => {
+export const trackCouponApplication = (_couponCode: string, discountAmount: number, success: boolean) => {
     trackEvent('coupon_applied', {
-        coupon_code: couponCode,
         discount_amount: discountAmount,
         success: success,
         timestamp: new Date().toISOString()
     });
 };
 
-export const trackNewsletterSignup = (success: boolean, email?: string) => {
+export const trackNewsletterSignup = (success: boolean, _email?: string) => {
     trackEvent('newsletter_signup', {
         success: success,
-        email_domain: email ? email.split('@')[1] : 'unknown',
         timestamp: new Date().toISOString()
     });
 };
 
-export const trackError = (errorMessage: string, errorContext?: string | Record<string, any>) => {
-    const basePayload: Record<string, any> = {
-        error_message: errorMessage,
-        timestamp: new Date().toISOString()
-    };
-
-    const contextPayload = typeof errorContext === 'string'
-        ? { error_context: errorContext }
-        : errorContext || { error_context: 'unknown' };
-
+export const trackError = (_errorMessage: string, _errorContext?: string | Record<string, unknown>) => {
     trackEvent('error_occurred', {
-        ...basePayload,
-        ...contextPayload
+        timestamp: new Date().toISOString(),
     });
 };
 
@@ -200,6 +186,7 @@ export const trackSelectItem = (
     price?: number,
     category?: string
 ) => {
+    if (!hasAnalyticsConsent() || typeof window === 'undefined') return;
     const item: EcommerceAnalyticsItem = {
         item_id: String(productId),
         item_name: productName,
@@ -233,6 +220,7 @@ export const trackBeginCheckout = (params: {
     items: EcommerceAnalyticsItem[];
     label?: string;
 }) => {
+    if (!hasAnalyticsConsent() || typeof window === 'undefined') return;
     if (typeof window !== 'undefined' && typeof (window as any).trackAnalyticsEvent === 'function') {
         (window as any).trackAnalyticsEvent({
             event: 'begin_checkout',
@@ -254,3 +242,12 @@ export const trackBeginCheckout = (params: {
         items: params.items,
     });
 };
+
+export function trackMerchantFunnelEvent(
+    event: 'generate_lead' | 'whatsapp_click' | 'shipping_quote' | 'remove_from_cart',
+    source: 'checkout_carrinho' | 'compra_rapida' | 'produto',
+    items?: EcommerceAnalyticsItem[],
+): void {
+    if (typeof window === 'undefined' || !window.merchantFunnelEnabled) return;
+    trackEvent(event, { source, ...(items?.length ? { items } : {}) });
+}

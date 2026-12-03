@@ -8,6 +8,8 @@ import ProductRankingSection from './ProductRankingSection';
 import LogisticsCenterSection from './LogisticsCenterSection';
 import RecommendationsCenterSection from './RecommendationsCenterSection';
 import ProductDetailModal from './ProductDetailModal';
+import LogisticsProvenanceSection from './LogisticsProvenanceSection';
+import { RcExecutive, RcOperations, RcReportSection, RcSales, RcSettings, type RcStatus } from './RcSections';
 import {
     IntelligenceStateBanner,
     fetchIntelligenceApi,
@@ -18,17 +20,42 @@ export interface MerchantIntelligenceCenterProps {
     onEditProduct?: (productId: number) => void;
 }
 
-const TABS: ReadonlyArray<{ id: IntelligenceTabId; label: string; icon: React.ReactNode }> = [
+const BETA_TABS: ReadonlyArray<{ id: IntelligenceTabId; label: string; icon: React.ReactNode }> = [
     { id: 'overview', label: 'Visão Geral', icon: <BarChart3 size={15} /> },
     { id: 'products', label: 'Saúde dos Produtos', icon: <Activity size={15} /> },
     { id: 'logistics', label: 'Inteligência Logística', icon: <Truck size={15} /> },
     { id: 'recommendations', label: 'Central de Recomendações', icon: <Lightbulb size={15} /> },
 ];
 
+const RC_TABS: typeof BETA_TABS = [
+    { id: 'merchant_reports', label: 'Merchant Performance', icon: <BarChart3 size={15} /> },
+    { id: 'search_console', label: 'SEO e Search Console', icon: <Activity size={15} /> },
+    { id: 'ga4', label: 'Analytics e Funil', icon: <BarChart3 size={15} /> },
+    { id: 'sales', label: 'Vendas e Conversões', icon: <BarChart3 size={15} /> },
+    { id: 'specifications', label: 'Especificações e Procedência', icon: <Truck size={15} /> },
+    { id: 'operations', label: 'Automações e Monitoramento', icon: <Activity size={15} /> },
+    { id: 'settings', label: 'Configuração das Integrações', icon: <Activity size={15} /> },
+    { id: 'audit', label: 'Auditoria', icon: <Activity size={15} /> },
+];
+
 export default function MerchantIntelligenceCenter({
     onEditProduct,
 }: MerchantIntelligenceCenterProps) {
     const [activeTab, setActiveTab] = useState<IntelligenceTabId>('overview');
+    const [rcStatus, setRcStatus] = useState<RcStatus>({ enabled: false });
+    const tabs = rcStatus.enabled ? [
+        { ...BETA_TABS[0], label: 'Visão Executiva' }, BETA_TABS[1], ...RC_TABS.slice(0, 4), BETA_TABS[2],
+        RC_TABS[4], BETA_TABS[3], ...RC_TABS.slice(5),
+    ] : BETA_TABS;
+    const currentIntegration = rcStatus.integrations?.find(({ source }) => source === activeTab);
+    useEffect(() => {
+        const controller = new AbortController();
+        void fetchIntelligenceApi<RcStatus>('/api/admin/merchant-intelligence/rc?view=status', { signal: controller.signal })
+            .then((response) => {
+                if (!controller.signal.aborted && response.ok) setRcStatus(response.data);
+            });
+        return () => controller.abort();
+    }, []);
     const [overview, setOverview] = useState<IntelligenceOverviewView | null>(null);
     const [loading, setLoading] = useState(true);
     const [errorState, setErrorState] = useState<{ code: IntelligenceApiErrorCode; message: string } | null>(null);
@@ -59,12 +86,12 @@ export default function MerchantIntelligenceCenter({
     const handleRecalculate = async () => {
         setRecalculating(true);
         setRecalculateFeedback(null);
-        const res = await fetchIntelligenceApi<unknown>(
+        const res = await fetchIntelligenceApi<{ committed: boolean; rejectionReason: string | null }>(
             '/api/admin/merchant-intelligence/recalculate',
             { method: 'POST' }
         );
         setRecalculating(false);
-        if (res.ok) {
+        if (res.ok && res.data.committed) {
             setRecalculateFeedback({
                 tone: 'ok',
                 text: 'Recálculo local concluído com sucesso. Dados atualizados em modo somente leitura.',
@@ -72,25 +99,30 @@ export default function MerchantIntelligenceCenter({
             setRefreshToken((n) => n + 1);
             await loadOverview();
         } else {
-            setRecalculateFeedback({ tone: 'error', text: res.error });
+            setRecalculateFeedback({ tone: 'error', text: res.ok ? (res.data.rejectionReason ?? 'Recálculo rejeitado.') : res.error });
         }
     };
 
     const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentIndex: number) => {
         if (e.key === 'ArrowRight') {
             e.preventDefault();
-            setActiveTab(TABS[(currentIndex + 1) % TABS.length].id);
+            setActiveTab(tabs[(currentIndex + 1) % tabs.length].id);
         } else if (e.key === 'ArrowLeft') {
             e.preventDefault();
-            setActiveTab(TABS[(currentIndex - 1 + TABS.length) % TABS.length].id);
+            setActiveTab(tabs[(currentIndex - 1 + tabs.length) % tabs.length].id);
         } else if (e.key === 'Home') {
             e.preventDefault();
-            setActiveTab(TABS[0].id);
+            setActiveTab(tabs[0].id);
         } else if (e.key === 'End') {
             e.preventDefault();
-            setActiveTab(TABS[TABS.length - 1].id);
+            setActiveTab(tabs[tabs.length - 1].id);
         }
     };
+
+    useEffect(() => {
+        const selected = document.getElementById('mi-tab-' + activeTab);
+        if (document.activeElement?.getAttribute('role') === 'tab') selected?.focus();
+    }, [activeTab]);
 
     if (loading && !overview && !errorState) {
         return <IntelligenceStateBanner kind="loading" />;
@@ -107,7 +139,7 @@ export default function MerchantIntelligenceCenter({
     }
 
     return (
-        <section aria-label="Merchant Intelligence Center (Beta)" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+        <section aria-label="Merchant Intelligence Center" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             {/* Sub-navigation tabs */}
             <div
                 role="tablist"
@@ -122,7 +154,7 @@ export default function MerchantIntelligenceCenter({
                     padding: '8px',
                 }}
             >
-                {TABS.map((tab, idx) => {
+                {tabs.map((tab, idx) => {
                     const selected = activeTab === tab.id;
                     return (
                         <button
@@ -178,6 +210,14 @@ export default function MerchantIntelligenceCenter({
                         <IntelligenceStateBanner kind="empty" message="Sem dados de visão geral disponíveis." onRetry={loadOverview} />
                     )
                 )}
+
+                {rcStatus.enabled && activeTab === 'overview' && <RcExecutive status={rcStatus} />}
+                {currentIntegration && <RcReportSection key={currentIntegration.source} integration={currentIntegration} selectProduct={setSelectedProductId} />}
+                {rcStatus.enabled && activeTab === 'sales' && <RcSales enabled={rcStatus.flags?.conversions === true} />}
+                {rcStatus.enabled && activeTab === 'specifications' && <LogisticsProvenanceSection />}
+                {rcStatus.enabled && activeTab === 'operations' && <RcOperations automation={rcStatus.flags?.automation === true} />}
+                {rcStatus.enabled && activeTab === 'settings' && <RcSettings status={rcStatus} />}
+                {rcStatus.enabled && activeTab === 'audit' && <RcOperations automation={false} auditOnly />}
 
                 {activeTab === 'products' && (
                     <ProductRankingSection

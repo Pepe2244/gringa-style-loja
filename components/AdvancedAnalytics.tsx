@@ -1,7 +1,9 @@
 'use client';
 
 import { useEffect, useState, useCallback, useRef } from 'react';
-import { usePathname, useSearchParams } from 'next/navigation';
+import { usePathname } from 'next/navigation';
+import { hasAnalyticsConsent } from '@/utils/analytics-attribution';
+import { trackEvent as emitAnalyticsEvent } from '@/utils/analytics';
 
 interface AnalyticsEvent {
     event: string;
@@ -42,7 +44,6 @@ export default function AdvancedAnalytics({
     const [session, setSession] = useState<UserSession | null>(null);
     const [isInitialized, setIsInitialized] = useState(false);
     const pathname = usePathname();
-    const searchParams = useSearchParams();
     
     // Usamos ref para rastrear a sessão atual dentro de event listeners sem problemas de closure
     const sessionRef = useRef<UserSession | null>(null);
@@ -53,6 +54,7 @@ export default function AdvancedAnalytics({
 
     useEffect(() => {
         const initAnalytics = () => {
+            if (!hasAnalyticsConsent() || window.location.pathname.startsWith('/admin')) return;
             // Inicialização da Sessão
             const sessionId = `session_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
             const width = window.innerWidth;
@@ -64,7 +66,7 @@ export default function AdvancedAnalytics({
                 pageViews: 0,
                 events: [],
                 userAgent: navigator.userAgent,
-                referrer: document.referrer,
+                referrer: document.referrer ? new URL(document.referrer).origin : '',
                 deviceType,
                 screenResolution: `${window.screen.width}x${window.screen.height}`,
                 timezone: Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -75,6 +77,8 @@ export default function AdvancedAnalytics({
         };
 
         initAnalytics();
+        window.addEventListener('cookieConsentGranted', initAnalytics);
+        return () => window.removeEventListener('cookieConsentGranted', initAnalytics);
     }, [gaTrackingId]);
 
     // Rastreamento seguro de fim de sessão (Abandono de página / fechamento)
@@ -82,7 +86,7 @@ export default function AdvancedAnalytics({
         let lastBeaconTime = 0;
 
         const sendSessionBeacon = () => {
-            if (!sessionRef.current) return;
+            if (!sessionRef.current || !hasAnalyticsConsent() || window.location.pathname.startsWith('/admin')) return;
             const now = Date.now();
             // Evita disparos repetidos sucessivos em alternância rápida de abas (intervalo mínimo de 5s)
             if (now - lastBeaconTime < 5000) return;
@@ -128,17 +132,15 @@ export default function AdvancedAnalytics({
     }, []);
 
     const trackEvent = useCallback((event: Omit<AnalyticsEvent, 'timestamp'>) => {
+        if (!hasAnalyticsConsent() || window.location.pathname.startsWith('/admin') || event.action === 'purchase') return;
         const fullEvent = { ...event, timestamp: Date.now() };
 
-        // Dispara para o GA4
-        if ((window as any).gtag) {
-            (window as any).gtag('event', event.action, {
-                event_category: event.category,
-                event_label: event.label,
-                value: event.value,
-                ...event.customParameters
-            });
-        }
+        emitAnalyticsEvent(event.action, {
+            event_category: event.category,
+            event_label: event.label,
+            value: event.value,
+            ...event.customParameters,
+        });
 
         // Grava na sessão local (mantém no máximo os 80 eventos mais recentes)
         setSession(prev => {
@@ -159,13 +161,8 @@ export default function AdvancedAnalytics({
     }, [trackEvent]);
 
     const trackPageView = useCallback(() => {
-        const pageUrl = `${pathname}${searchParams.toString() ? `?${searchParams.toString()}` : ''}`;
-
-        if ((window as any).gtag) {
-            (window as any).gtag('config', gaTrackingId, {
-                page_path: pageUrl,
-            });
-        }
+        if (!hasAnalyticsConsent() || !pathname || pathname.startsWith('/admin')) return;
+        const pageUrl = pathname;
 
         setSession(prev => {
             if (!prev) return null;
@@ -200,7 +197,7 @@ export default function AdvancedAnalytics({
                 }
             }, 3000); // Aguarda a página assentar
         }
-    }, [pathname, searchParams, trackEvent, gaTrackingId, enablePerformanceTracking]);
+    }, [pathname, trackEvent, enablePerformanceTracking]);
 
     useEffect(() => {
         if (isInitialized) {
@@ -250,11 +247,11 @@ export default function AdvancedAnalytics({
 
 export function useAnalytics() {
     const trackEvent = useCallback((event: Omit<AnalyticsEvent, 'timestamp'>) => {
-        if (typeof window !== 'undefined') {
+        if (typeof window !== 'undefined' && hasAnalyticsConsent() && event.action !== 'purchase') {
             if ((window as any).trackAnalyticsEvent) {
                 (window as any).trackAnalyticsEvent(event);
-            } else if ((window as any).gtag) {
-                (window as any).gtag('event', event.action, {
+            } else {
+                emitAnalyticsEvent(event.action, {
                     event_category: event.category,
                     event_label: event.label,
                     value: event.value,
@@ -264,16 +261,6 @@ export function useAnalytics() {
         }
     }, []);
 
-    const trackConversion = useCallback((conversionType: string, value?: number, currency = 'BRL', transactionId?: string) => {
-        trackEvent({
-            event: 'conversion',
-            category: 'ecommerce',
-            action: conversionType,
-            value,
-            customParameters: { currency, transaction_id: transactionId }
-        });
-    }, [trackEvent]);
-
     const trackProductView = useCallback((productId: string, productName: string, category: string, price?: number) => {
         trackEvent({
             event: 'view_item',
@@ -282,6 +269,7 @@ export function useAnalytics() {
             label: productId,
             value: price,
             customParameters: {
+                currency: 'BRL',
                 items: [{ item_id: productId, item_name: productName, item_category: category, price }]
             }
         });
@@ -301,5 +289,5 @@ export function useAnalytics() {
         });
     }, [trackEvent]);
 
-    return { trackEvent, trackConversion, trackProductView, trackAddToCart };
+    return { trackEvent, trackProductView, trackAddToCart };
 }

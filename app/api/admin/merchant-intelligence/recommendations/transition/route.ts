@@ -1,5 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { createSupabaseAdminClient } from '@/lib/supabase-admin';
+import { resolveMerchantRcFlags } from '@/lib/merchant-rc/flags';
 import { transitionRecommendation } from '@/lib/merchant-intelligence/service';
 import type { RecommendationTransitionRequest } from '@/lib/merchant-intelligence/view-types';
 import { failFromError, guardIntelligenceRequest, jsonFail, jsonOk } from '../../shared';
@@ -27,6 +28,9 @@ export async function POST(request: NextRequest) {
 
     const parsed = parseTransitionBody(body);
     if (!parsed.ok) return jsonFail(parsed.error, 400, 'invalid_input');
+    if (parsed.value.stableKey.startsWith('merchant_rc:') && !resolveMerchantRcFlags().enabled) {
+        return jsonFail('Recomendações da Merchant RC desativadas.', 503, 'beta_disabled');
+    }
 
     try {
         const client = createSupabaseAdminClient();

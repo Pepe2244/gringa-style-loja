@@ -12,6 +12,7 @@ import {
     X,
 } from 'lucide-react';
 import type { ProductDetailView } from '@/lib/merchant-intelligence/view-types';
+import { COMMERCIAL_COMPONENT_LABELS, isRcCommercialFormula } from '@/lib/merchant-rc/commercial-comparability';
 import {
     CARD_STYLE,
     INNER_CARD_STYLE,
@@ -262,13 +263,33 @@ export default function ProductDetailModal({
                                 <div style={{ marginTop: '6px' }}>
                                     <ScorePill
                                         score={detail.commercial.score}
-                                        status={detail.commercial.status}
+                                        status={detail.commercial.metricsUsed.formulaEvidence?.quality === 'provisional' ? 'provisional' : detail.commercial.status}
                                         insufficientLabel="Aguardando dados"
                                     />
                                 </div>
                                 <div style={{ fontSize: '0.74rem', color: '#9ca3af', marginTop: '6px' }}>
                                     {detail.commercial.reason || 'Métricas comerciais avaliadas.'}
                                 </div>
+                                {detail.commercial.metricsUsed.periodStart && detail.commercial.metricsUsed.periodEnd && (
+                                    <div style={{ fontSize: '0.74rem', color: '#9ca3af', marginTop: '4px' }}>
+                                        {detail.commercial.metricsUsed.periodStart} a {detail.commercial.metricsUsed.periodEnd} · {detail.commercial.formulaVersion}
+                                    </div>
+                                )}
+                                {detail.commercial.metricsUsed.formulaEvidence ? (
+                                    <details style={{ marginTop: '6px', fontSize: '0.76rem', color: '#d1d5db' }}>
+                                        <summary>Cobertura nominal {detail.commercial.metricsUsed.formulaEvidence.nominalCoverage}%</summary>
+                                        <p>Compare pontuações calculadas com a mesma fórmula e os mesmos componentes em períodos equivalentes.</p>
+                                        <ul style={{ paddingLeft: 18 }}>{detail.commercial.metricsUsed.formulaEvidence.components.map((component) => (
+                                            <li key={component.id} style={{ marginBottom: 5 }}>
+                                                <strong>{COMMERCIAL_COMPONENT_LABELS[component.id]}</strong> · {component.score === null ? 'Indisponível' : `${Math.round(component.score)}/100`}
+                                                {' · '}{component.nominalWeight}% nominal · {component.effectiveWeight.toFixed(1)}% efetivo
+                                                <div>{component.evidence} {component.limitation}</div>
+                                            </li>
+                                        ))}</ul>
+                                    </details>
+                                ) : detail.commercial.score !== null && isRcCommercialFormula(detail.commercial.formulaVersion) && (
+                                    <p style={{ fontSize: '0.76rem', color: '#9ca3af' }}>Registro anterior, cobertura da fórmula indisponível.</p>
+                                )}
                                 {detail.commercial.metricsUsed.whatsappClicksExcluded != null && (
                                     <div style={{ fontSize: '0.71rem', color: '#6b7280', marginTop: '4px' }}>
                                         Cliques WhatsApp (excluídos de conversão): {detail.commercial.metricsUsed.whatsappClicksExcluded}
@@ -601,6 +622,10 @@ export default function ProductDetailModal({
                                                         </td>
                                                         <td style={TABLE_TD_STYLE}>
                                                             {snap.commercialScore !== null ? Math.round(snap.commercialScore) : 'Aguardando'}
+                                                            {snap.commercialScore !== null && <div style={{ color: '#9ca3af', fontSize: '0.72rem' }}>
+                                                                {snap.commercialCoverage != null ? `${snap.commercialCoverage}% de cobertura` : 'Cobertura indisponível'}
+                                                                {snap.commercialDelta != null ? ` · ${formatSignedDelta(snap.commercialDelta)} pts` : ' · Sem comparação direta'}
+                                                            </div>}
                                                         </td>
                                                         <td style={TABLE_TD_STYLE}>
                                                             <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>

@@ -1,6 +1,9 @@
 'use server';
 
+import { cookies } from 'next/headers';
 import { createSupabaseAdminClient } from '@/lib/supabase-admin';
+import { resolveMerchantRcFlags } from '@/lib/merchant-rc/flags';
+import { ATTRIBUTION_CONSENT_COOKIE, ATTRIBUTION_CONSENT_REF, parseCheckoutAttribution } from '@/lib/merchant-rc/conversions/attribution';
 import { isValidCpf } from '@/lib/validation';
 import {
     aggregateCartItems,
@@ -53,6 +56,7 @@ export interface CreateOrderInput {
     total: number;
     metodoPagamento: string;
     cupomCodigo?: string | null;
+    analyticsAttribution?: unknown;
 }
 
 /**
@@ -332,6 +336,26 @@ export async function createOrderRecord(input: CreateOrderInput): Promise<{ succ
         if (insertError) {
             console.error('[Checkout] Falha ao registrar pedido na tabela pedidos:', insertError);
             return { success: false, codigoPedido, error: insertError.message || 'Erro ao registrar pedido.' };
+        }
+
+        if (resolveMerchantRcFlags().conversions && input.analyticsAttribution) {
+            try {
+                const attribution = parseCheckoutAttribution(input.analyticsAttribution);
+                const cookieStore = await cookies();
+                if (attribution && cookieStore.get('cookie-consent')?.value === 'true') {
+                    const { data: order } = await client.from('pedidos').select('id').eq('codigo_pedido', codigoPedido).single();
+                    if (order) {
+                        const existing = cookieStore.get(ATTRIBUTION_CONSENT_COOKIE)?.value ?? '';
+                        const consentRef = ATTRIBUTION_CONSENT_REF.test(existing) ? existing : crypto.randomUUID();
+                        cookieStore.set(ATTRIBUTION_CONSENT_COOKIE, consentRef, {
+                            path: '/', httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 365 * 86_400,
+                        });
+                        await client.from('merchant_order_attribution').insert({ order_id: order.id, consent_ref: consentRef, ...attribution });
+                    }
+                }
+            } catch {
+                // Uma indisponibilidade de analytics não interrompe o pedido ou encaminhamento.
+            }
         }
 
         // Se houver cupom aplicado, incrementa seu contador no banco

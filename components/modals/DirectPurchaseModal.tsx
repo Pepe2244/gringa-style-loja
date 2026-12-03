@@ -12,7 +12,8 @@ import { getUnitPrice } from '@/lib/checkout-pricing';
 import { resolveProductPurchaseEligibility, type MerchantProductInput } from '@/lib/merchant';
 import { createOrderRecord } from '@/app/actions/checkout';
 import { formatCpf, isValidCpf } from '@/lib/validation';
-import { trackBeginCheckout } from '@/utils/analytics';
+import { trackBeginCheckout, trackMerchantFunnelEvent } from '@/utils/analytics';
+import { checkoutAnalyticsAttribution } from '@/utils/analytics-attribution';
 
 const BLUR_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
@@ -181,9 +182,11 @@ export default function DirectPurchaseModal({
                 return;
             }
             const shipData = await shipRes.json();
+            if (controller.signal.aborted) return;
             if (Array.isArray(shipData) && shipData.length > 0) {
                 setShippingOptions(shipData);
-                setSelectedShipping(shipData[0]); 
+                setSelectedShipping(shipData[0]);
+                trackMerchantFunnelEvent('shipping_quote', 'compra_rapida');
             } else {
                 showToast('Nenhuma opção de frete disponível para este CEP.', 'error');
             }
@@ -373,6 +376,7 @@ export default function DirectPurchaseModal({
 
             // Registra o pedido no banco de dados
             const orderResult = await createOrderRecord({
+                analyticsAttribution: checkoutAnalyticsAttribution(),
                 clienteNome: clientName,
                 clienteCpf: clientCpf.trim() || undefined,
                 enderecoEntrega: hasShippingAddress ? {
@@ -410,31 +414,7 @@ export default function DirectPurchaseModal({
                 variant: selectedVariant ? `${selectedVariant.tipo}: ${selectedVariant.opcao}` : undefined,
             }];
 
-            if (typeof window !== 'undefined') {
-                if (typeof (window as any).trackAnalyticsEvent === 'function') {
-                    (window as any).trackAnalyticsEvent({
-                        event: 'conversion',
-                        category: 'ecommerce',
-                        action: 'purchase',
-                        label: orderIdentifier || 'compra_rapida',
-                        value: finalTotal,
-                        customParameters: {
-                            currency: 'BRL',
-                            transaction_id: orderIdentifier,
-                            shipping: shippingAmount,
-                            items: analyticsItems,
-                        },
-                    });
-                } else if (typeof (window as any).gtag === 'function') {
-                    (window as any).gtag('event', 'purchase', {
-                        transaction_id: orderIdentifier,
-                        value: finalTotal,
-                        currency: 'BRL',
-                        shipping: shippingAmount,
-                        items: analyticsItems,
-                    });
-                }
-            }
+            trackMerchantFunnelEvent('generate_lead', 'compra_rapida', analyticsItems);
 
             let message = `Olá, Gringa Style! 👋\n\nMeu nome é *${clientName}* e eu gostaria de comprar este item${orderIdentifier ? ` (*${orderIdentifier}*)` : ''}:\n`;
             if (clientCpf.trim()) {
@@ -471,6 +451,7 @@ export default function DirectPurchaseModal({
             message += `Aguardo as instruções finais!`;
 
             const whatsappUrl = buildWhatsAppUrl(message);
+            trackMerchantFunnelEvent('whatsapp_click', 'compra_rapida');
             window.location.assign(whatsappUrl);
             onClose();
         } catch (error) {

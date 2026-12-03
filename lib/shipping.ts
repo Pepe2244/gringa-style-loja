@@ -1,6 +1,17 @@
 import 'server-only';
 import { supabase } from '@/lib/supabase';
 import { siteConfig } from '@/lib/site-config';
+import { createSupabaseAdminClient } from '@/lib/supabase-admin';
+import { resolveMerchantRcFlags } from '@/lib/merchant-rc/flags';
+import { resolvePublicLogisticsPackage } from '@/lib/merchant-rc/logistics-evidence-store';
+import { buildShippingQuoteCacheKey } from '@/lib/merchant-intelligence/shipping/cache-key';
+import {
+    annotatePublicShipping,
+    parseCanonicalCart,
+    planPublicPackage,
+    publicShippingFallback,
+    type CarrierPackage,
+} from '@/lib/merchant-rc/public-shipping';
 import {
     getNationalFallback,
     getInternationalFallback,
@@ -299,7 +310,7 @@ async function computePackage(input: ShippingQuoteInput) {
     };
 }
 
-async function quoteNational(destinationCep: string, pkg: Awaited<ReturnType<typeof computePackage>>): Promise<ShippingQuoteOption[]> {
+async function quoteNational(destinationCep: string, pkg: CarrierPackage): Promise<ShippingQuoteOption[]> {
     const token = process.env.SUPERFRETE_TOKEN || '';
     if (!token) return getNationalFallback(destinationCep, pkg.weight);
 
@@ -355,7 +366,7 @@ async function quoteNational(destinationCep: string, pkg: Awaited<ReturnType<typ
     }
 }
 
-async function quoteInternational(country: string, pkg: Awaited<ReturnType<typeof computePackage>>): Promise<ShippingQuoteOption[]> {
+async function quoteInternational(country: string, pkg: CarrierPackage, canonical = false): Promise<ShippingQuoteOption[]> {
     const token = process.env.CORREIOS_TOKEN || '';
     const cartao = process.env.CORREIOS_CARTAO || '';
     if (!token) return getInternationalFallback();
@@ -392,8 +403,10 @@ async function quoteInternational(country: string, pkg: Awaited<ReturnType<typeo
                 if (!res.ok) return null;
                 const data = await res.json();
                 const preco = data.pcFinal ?? data.vlTotal ?? data.preco;
-                const prazo = data.prazoEntrega ?? data.nuPrazoEntrega ?? 20;
+                const prazo = data.prazoEntrega ?? data.nuPrazoEntrega ?? (canonical ? null : 20);
                 if (!preco) return null;
+                if (canonical && (parseShippingOptionPrice({ price: preco }) === null ||
+                    prazo == null || !/^\d+$/.test(String(prazo)))) return null;
 
                 return {
                     id: 991 + idx,
@@ -414,6 +427,50 @@ async function quoteInternational(country: string, pkg: Awaited<ReturnType<typeo
     return validos.length > 0 ? validos : getInternationalFallback();
 }
 
+async function quoteCanonicalShipping(input: ShippingQuoteInput, country: string, postal: string) {
+    const cart = parseCanonicalCart(input);
+    const ids = cart.map(({ productId }) => productId);
+    const provider = country === 'BR' ? 'superfrete' : 'correios';
+    let plan = null;
+    try {
+        const client = createSupabaseAdminClient();
+        const [products, approved] = await Promise.all([
+            supabase.from('produtos').select('id,nome').in('id', ids),
+            resolvePublicLogisticsPackage(client, ids),
+        ]);
+        if (products.error) return publicShippingFallback(country, postal);
+
+        const standard = (process.env.SHIPPING_ORIGIN_CEP ?? ORIGIN_CEP).replace(/[ -]/g, '');
+        const masks = (process.env.SHIPPING_MASKS_ORIGIN_CEP ?? standard).replace(/[ -]/g, '');
+        plan = planPublicPackage(cart, products.data ?? [], approved, { standard, masks });
+        const token = provider === 'superfrete' ? process.env.SUPERFRETE_TOKEN : process.env.CORREIOS_TOKEN;
+        if (!token) return publicShippingFallback(country, postal, plan);
+
+        const { parcel } = plan;
+        const key = buildShippingQuoteCacheKey({
+            configVersion: 'public-logistics-v1', provider, country, originPostalCode: parcel.originCep,
+            destinationPostalCode: postal, weightKg: parcel.weight, lengthCm: parcel.length, widthCm: parcel.width,
+            heightCm: parcel.height, serviceCodes: provider === 'superfrete' ? ['1', '2'] : CORREIOS_SERVICOS.map(({ codigo }) => codigo),
+        });
+        const { data: lease, error } = await client.rpc('claim_merchant_rc_shipping_call', {
+            p_key: key, p_provider: provider, p_calls: provider === 'superfrete' ? 1 : CORREIOS_SERVICOS.length,
+        });
+        if (error || lease?.state !== 'claimed' || typeof lease.id !== 'string') {
+            return publicShippingFallback(country, postal, plan);
+        }
+        try {
+            const options = provider === 'superfrete' ? await quoteNational(postal, parcel) : await quoteInternational(country, parcel, true);
+            return annotatePublicShipping(options, provider, plan);
+        } finally {
+            // A failed release still expires automatically. Retain a successfully returned tariff.
+            await client.rpc('release_merchant_rc_shipping_call', { p_lease_id: lease.id }).then(undefined, () => undefined);
+        }
+    } catch (error) {
+        if (error instanceof ShippingInputError) throw error;
+        return publicShippingFallback(country, postal, plan);
+    }
+}
+
 /**
  * Calcula as opções de frete. Lança ShippingInputError para entradas
  * inválidas; falhas de provedores externos retornam o fallback estimado.
@@ -421,6 +478,7 @@ async function quoteInternational(country: string, pkg: Awaited<ReturnType<typeo
 export async function quoteShipping(input: ShippingQuoteInput): Promise<ShippingQuoteOption[]> {
     const country = normalizeShippingCountry(input.country);
     const rawPostal = input.to_postal_code;
+    const publicLogistics = resolveMerchantRcFlags().publicLogistics;
 
     if (typeof rawPostal !== 'string' || !rawPostal.trim()) {
         throw new ShippingInputError('CEP/Postal Code de destino não fornecido');
@@ -431,12 +489,18 @@ export async function quoteShipping(input: ShippingQuoteInput): Promise<Shipping
         if (cleanDestinationCep.length !== 8) {
             throw new ShippingInputError('CEP de destino inválido');
         }
+        if (publicLogistics) return quoteCanonicalShipping(input, country, cleanDestinationCep);
         const pkg = await computePackage(input);
         return quoteNational(cleanDestinationCep, pkg);
     }
 
     if (rawPostal.trim().length < 3) {
         throw new ShippingInputError('Código postal internacional inválido.');
+    }
+    if (publicLogistics) {
+        const postal = rawPostal.trim().replace(/[ -]/g, '').toUpperCase();
+        if (!/^[A-Z0-9]{3,12}$/.test(postal)) throw new ShippingInputError('Código postal internacional inválido.');
+        return quoteCanonicalShipping(input, country, postal);
     }
     const pkg = await computePackage(input);
     return quoteInternational(country, pkg);

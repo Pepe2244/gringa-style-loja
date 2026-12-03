@@ -2,6 +2,13 @@ import 'server-only';
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { MerchantProductInput, ShippingPolicyRecord } from '@/lib/merchant';
+import { loadRcCommercial } from '@/lib/merchant-rc/commercial-service';
+import { findRcCommercialRecommendations, RC_COMMERCIAL_FORMULA_VERSION } from '@/lib/merchant-rc/commercial-score';
+import { commercialComparison, compareCommercialPeriods, isRcCommercialFormula,
+    type CommercialComparison } from '@/lib/merchant-rc/commercial-comparability';
+import { resolveMerchantRcFlags } from '@/lib/merchant-rc/flags';
+import { diagnoseApprovedLogistics } from '@/lib/merchant-rc/logistics-diagnostic';
+import { asApprovedLogistics, readApprovedLogistics } from '@/lib/merchant-rc/logistics-evidence-store';
 import { evaluateCommerceReadiness } from '@/lib/merchant-commerce-readiness';
 import { redactSensitiveText } from '@/lib/google-auth';
 import { getShippingFallback } from '@/lib/shipping-rates';
@@ -399,6 +406,11 @@ function mapSuggestionRow(row: SuggestionRow): StoredRecommendation {
     };
 }
 
+function visibleSuggestions(rows: SuggestionRow[]) {
+    const rcEnabled = resolveMerchantRcFlags().enabled;
+    return rows.filter((row) => rcEnabled || !row.stable_key.startsWith('merchant_rc:')).map(mapSuggestionRow);
+}
+
 function buildScoringInput(
     product: ProductRow,
     status: MerchantStatusRow | undefined,
@@ -603,6 +615,7 @@ async function fetchCoreData(client: SupabaseClient) {
         scoresRes,
         suggestionsRes,
         quotesRes,
+        approvedLogistics,
     ] = await Promise.all([
         client.from('produtos').select('*, categorias(nome)').order('id', { ascending: true }),
         client.from('shipping_policies').select('*').order('shipping_label', { ascending: true }),
@@ -629,6 +642,7 @@ async function fetchCoreData(client: SupabaseClient) {
         client.from('product_health_scores').select('*'),
         client.from('optimization_suggestions').select('*').order('priority', { ascending: false }),
         client.from('shipping_quotes').select('*').order('fetched_at', { ascending: false }).limit(200),
+        resolveMerchantRcFlags().canonicalLogistics ? readApprovedLogistics(client) : Promise.resolve(undefined),
     ]);
 
     if (productsRes.error) throw new Error(productsRes.error.message);
@@ -677,7 +691,7 @@ async function fetchCoreData(client: SupabaseClient) {
     const integration = integrationQueryFailed ? null : ((integrationRes.data ?? null) as IntegrationRow | null);
     const latestSyncJob = syncJobsQueryFailed ? null : ((latestSyncJobRes.data ?? null) as SyncJobSummaryRow | null);
     const storedScores = (scoresRes.data ?? []) as StoredScoreRow[];
-    const suggestions = ((suggestionsRes.data ?? []) as SuggestionRow[]).map(mapSuggestionRow);
+    const suggestions = visibleSuggestions((suggestionsRes.data ?? []) as SuggestionRow[]);
     const quotes = (quotesRes.data ?? []) as ShippingQuoteRow[];
 
     return {
@@ -690,6 +704,35 @@ async function fetchCoreData(client: SupabaseClient) {
         storedScores,
         suggestions,
         quotes,
+        approvedLogistics,
+        health,
+    };
+}
+
+async function fetchRcRecalculationData(client: SupabaseClient) {
+    const canonicalLogistics = resolveMerchantRcFlags().canonicalLogistics;
+    const { data, error } = await client.rpc(canonicalLogistics ? 'read_merchant_rc_recalc_logistics_evidence' : 'read_merchant_rc_recalc_evidence');
+    const evidence = asRecord(data);
+    const revision = toFiniteNumber(evidence?.revision);
+    if (error || !evidence || revision === null || !Number.isSafeInteger(revision) || revision < 0 ||
+        !Array.isArray(evidence.products) || !Array.isArray(evidence.policies) ||
+        !Array.isArray(evidence.statuses) || !Array.isArray(evidence.issues) || !Array.isArray(evidence.suggestions)) {
+        throw new Error('Evidências transacionais da Merchant RC indisponíveis.');
+    }
+    const health: DataSourceHealth = {
+        sourceErrors: [], policiesQueryFailed: false, statusQueryFailed: false,
+        issuesQueryFailed: false, integrationQueryFailed: false, syncJobsQueryFailed: false,
+    };
+    return {
+        revision,
+        products: evidence.products as ProductRow[],
+        policies: evidence.policies as (ShippingPolicyRecord & ShippingPolicyInput)[],
+        statuses: evidence.statuses as MerchantStatusRow[],
+        issues: evidence.issues as MerchantIssueRow[],
+        integration: evidence.integration as IntegrationRow | null,
+        latestSyncJob: evidence.latestSyncJob as SyncJobSummaryRow | null,
+        suggestions: (evidence.suggestions as SuggestionRow[]).map(mapSuggestionRow),
+        approvedLogistics: canonicalLogistics ? asApprovedLogistics(evidence.approvedLogistics) : undefined,
         health,
     };
 }
@@ -702,7 +745,7 @@ export async function getIntelligenceOverview(client: SupabaseClient): Promise<I
     const nowIso = new Date().toISOString();
     const nowMs = Date.parse(nowIso);
     const flags = resolveMerchant3BetaFlags(process.env);
-    const { products, policies, statuses, issues, integration, latestSyncJob, storedScores, suggestions, quotes, health } =
+    const { products, policies, statuses, issues, integration, latestSyncJob, storedScores, suggestions, quotes, approvedLogistics, health } =
         await fetchCoreData(client);
 
     const statusByProduct = new Map(statuses.map((s) => [s.produto_id, s]));
@@ -719,7 +762,7 @@ export async function getIntelligenceOverview(client: SupabaseClient): Promise<I
     const syncIndicators = resolveSyncIndicators(integration, latestSyncJob, health);
     const responseComplete = syncIndicators.responseComplete;
 
-    const diagnostics = products.map((p) => diagnoseProductShipping(p, policies, { nowIso }));
+    const diagnostics = products.map((p) => diagnoseApprovedLogistics(p, policies, nowIso, approvedLogistics));
     const logisticsSummary = buildLogisticsOverview(diagnostics, policies, quotes, nowMs);
 
     // Compute live fallback scores in-memory if product_health_scores has not been recalculated yet
@@ -730,11 +773,24 @@ export async function getIntelligenceOverview(client: SupabaseClient): Promise<I
     let confSum = 0;
     let confCount = 0;
     let lowConfidenceCount = 0;
+    const commercialScores: Array<{ period: string; score: number }> = [];
+    let commercialProvisionalCount = 0;
+    const rcCommercialEnabled = resolveMerchantRcFlags().merchantReports;
 
     for (let idx = 0; idx < products.length; idx++) {
         const p = products[idx];
         const persisted = scoreByProduct.get(p.id);
         if (persisted) {
+            if (rcCommercialEnabled && persisted.commercial_formula_version === RC_COMMERCIAL_FORMULA_VERSION
+                && nowMs - Date.parse(persisted.calculated_at) <= 7 * 86_400_000) {
+                const score = toFiniteNumber(persisted.commercial_score);
+                const comparison = commercialComparison(persisted.commercial_formula_version, asRecord(persisted.commercial_metrics));
+                if (score !== null && comparison?.nominalCoverage === 100) {
+                    commercialScores.push({ period: comparison.periodStart + ':' + comparison.periodEnd, score });
+                } else if (score !== null) {
+                    commercialProvisionalCount++;
+                }
+            }
             const tScore = toFiniteNumber(persisted.technical_score);
             const cScore = toFiniteNumber(persisted.confidence_score);
             if (tScore !== null) {
@@ -823,6 +879,11 @@ export async function getIntelligenceOverview(client: SupabaseClient): Promise<I
     const techAvg = techCount > 0 ? Math.round((techSum / techCount) * 10) / 10 : null;
     const confAvg = confCount > 0 ? Math.round((confSum / confCount) * 10) / 10 : null;
 
+    const latestCommercialPeriod = commercialScores.map(({ period }) => period).sort().at(-1);
+    const comparableCommercialScores = commercialScores.filter(({ period }) => period === latestCommercialPeriod);
+    const commercialAverage = comparableCommercialScores.length
+        ? Math.round(10 * comparableCommercialScores.reduce((sum, { score }) => sum + score, 0) / comparableCommercialScores.length) / 10
+        : null;
     return {
         calculatedAt: nowIso,
         betaEnabled: flags.intelligenceEnabled,
@@ -853,11 +914,14 @@ export async function getIntelligenceOverview(client: SupabaseClient): Promise<I
             formulaVersion: CONFIDENCE_FORMULA_VERSION,
         },
         commercialPerformance: {
-            averageScore: null,
-            status: 'insufficient_data',
-            evaluatedCount: 0,
-            reason: 'Aguardando integração com Merchant Reports, Search Console e GA4 (fase RC). Cliques no WhatsApp não são contabilizados como vendas.',
-            formulaVersion: COMMERCIAL_FORMULA_VERSION,
+            averageScore: commercialAverage,
+            status: commercialAverage === null ? 'insufficient_data' : 'available',
+            evaluatedCount: comparableCommercialScores.length,
+            provisionalCount: commercialProvisionalCount,
+            reason: commercialAverage !== null ? '' : commercialProvisionalCount
+                ? 'Média disponível quando houver pontuações com os quatro componentes no mesmo período.'
+                : 'Aguardando evidência comercial suficiente e recálculo.',
+            formulaVersion: rcCommercialEnabled ? RC_COMMERCIAL_FORMULA_VERSION : COMMERCIAL_FORMULA_VERSION,
         },
         commerceReadiness: {
             score: readiness.overallScore,
@@ -907,7 +971,7 @@ export async function listProductRanking(
     query: ProductRankingQuery
 ): Promise<ProductRankingView> {
     const nowIso = new Date().toISOString();
-    const { products, policies, statuses, issues, integration, latestSyncJob, storedScores, suggestions, health } =
+    const { products, policies, statuses, issues, integration, latestSyncJob, storedScores, suggestions, approvedLogistics, health } =
         await fetchCoreData(client);
 
     const statusByProduct = new Map(statuses.map((s) => [s.produto_id, s]));
@@ -936,7 +1000,7 @@ export async function listProductRanking(
     const items: ProductRankingItemView[] = products.map((p) => {
         const st = statusByProduct.get(p.id);
         const prodIssues = issuesByProduct.get(p.id) ?? [];
-        const shipping = diagnoseProductShipping(p, policies, { nowIso });
+        const shipping = diagnoseApprovedLogistics(p, policies, nowIso, approvedLogistics);
         const persisted = scoreByProduct.get(p.id);
         const recs = openRecsByProduct.get(p.id) ?? [];
 
@@ -947,6 +1011,7 @@ export async function listProductRanking(
         let provisionalTechnical: boolean;
         let commercialScore: number | null;
         let commercialStatus: ProductRankingItemView['commercialStatus'];
+        let comparison: CommercialComparison | null = null;
 
         if (persisted) {
             technicalScore = toFiniteNumber(persisted.technical_score);
@@ -954,8 +1019,13 @@ export async function listProductRanking(
             confidenceScore = toFiniteNumber(persisted.confidence_score);
             confidenceStatus = persisted.confidence_status as ProductRankingItemView['confidenceStatus'];
             provisionalTechnical = persisted.provisional_technical;
-            commercialScore = toFiniteNumber(persisted.commercial_score);
-            commercialStatus = persisted.commercial_status as ProductRankingItemView['commercialStatus'];
+            const available = !isRcCommercialFormula(persisted.commercial_formula_version) ||
+                (resolveMerchantRcFlags().merchantReports && Date.parse(nowIso) - Date.parse(persisted.calculated_at) <= 7 * 86_400_000);
+            commercialScore = available ? toFiniteNumber(persisted.commercial_score) : null;
+            commercialStatus = available ? persisted.commercial_status as ProductRankingItemView['commercialStatus'] : 'insufficient_data';
+            if (commercialScore !== null) {
+                comparison = commercialComparison(persisted.commercial_formula_version, asRecord(persisted.commercial_metrics));
+            }
         } else {
             const computed = calculateProductScores(
                 buildScoringInput(p, st, prodIssues, shipping, responseComplete, nowIso, health),
@@ -995,6 +1065,7 @@ export async function listProductRanking(
             provisionalTechnical,
             commercialScore,
             commercialStatus,
+            commercialComparison: comparison,
             googleStatus: st?.approval_status ?? 'not_synced',
             shippingSummary: {
                 isManual: shipping.isManual,
@@ -1029,7 +1100,8 @@ export async function getProductDetail(
     productId: number
 ): Promise<ProductDetailView | null> {
     const nowIso = new Date().toISOString();
-    const [productRes, policiesRes, statusRes, issuesRes, integrationRes, latestSyncJobRes, suggestionsRes, snapshotsRes] =
+    const rcCommercialEnabled = resolveMerchantRcFlags().merchantReports;
+    const [productRes, policiesRes, statusRes, issuesRes, integrationRes, latestSyncJobRes, suggestionsRes, snapshotsRes, commercialRes, approvedLogistics] =
         await Promise.all([
             client.from('produtos').select('*, categorias(nome)').eq('id', productId).maybeSingle(),
             client.from('shipping_policies').select('*'),
@@ -1067,6 +1139,8 @@ export async function getProductDetail(
                 .eq('produto_id', productId)
                 .order('captured_at', { ascending: false })
                 .limit(30),
+            rcCommercialEnabled ? client.from('product_health_scores').select('*').eq('produto_id', productId).maybeSingle() : Promise.resolve(null),
+            resolveMerchantRcFlags().canonicalLogistics ? readApprovedLogistics(client, [productId]) : Promise.resolve(undefined),
         ]);
 
     if (productRes.error) throw new Error(productRes.error.message);
@@ -1105,14 +1179,29 @@ export async function getProductDetail(
     const latestSyncJob = syncJobsQueryFailed ? null : ((latestSyncJobRes.data ?? null) as SyncJobSummaryRow | null);
     const { responseComplete } = resolveSyncIndicators(integration, latestSyncJob, health);
 
-    const shipping = diagnoseProductShipping(product, policies, { nowIso });
-    const persistedSuggestions = ((suggestionsRes.data ?? []) as SuggestionRow[]).map(mapSuggestionRow);
+    const shipping = diagnoseApprovedLogistics(product, policies, nowIso, approvedLogistics);
+    const persistedSuggestions = visibleSuggestions((suggestionsRes.data ?? []) as SuggestionRow[]);
     const computed = calculateProductScores(
         buildScoringInput(product, status, issues, shipping, responseComplete, nowIso, health),
         null,
         nowIso,
         persistedSuggestions.filter((r) => r.state === 'open').map((r) => r.stableKey)
     );
+
+    const storedCommercial = commercialRes?.data as StoredScoreRow | null | undefined;
+    if (storedCommercial && isRcCommercialFormula(storedCommercial.commercial_formula_version) &&
+        Date.parse(nowIso) - Date.parse(storedCommercial.calculated_at) <= 7 * 86_400_000) {
+        computed.commercial = {
+            ...computed.commercial,
+            formulaVersion: storedCommercial.commercial_formula_version,
+            calculatedAt: storedCommercial.calculated_at,
+            score: toFiniteNumber(storedCommercial.commercial_score),
+            status: storedCommercial.commercial_status === 'available' ? 'available' : 'insufficient_data',
+            reason: storedCommercial.commercial_reason,
+            metricsUsed: (asRecord(storedCommercial.commercial_metrics) ?? {}),
+            futureIntegrations: [],
+        };
+    }
 
     const rawSnaps = ((snapshotsRes.data ?? []) as SnapshotRow[]).reverse(); // chronological oldest -> newest
     const history: ProductSnapshotHistoryItemView[] = [];
@@ -1129,11 +1218,18 @@ export async function getProductDetail(
             confidenceScore: toFiniteNumber(row.confidence_score),
             confidenceStatus: row.confidence_status,
             commercialFormulaVersion: row.commercial_formula_version,
-            commercialScore: toFiniteNumber(row.commercial_score),
+            commercialScore: rcCommercialEnabled || !isRcCommercialFormula(row.commercial_formula_version)
+                ? toFiniteNumber(row.commercial_score) : null,
             recommendationKeys: Array.isArray(row.recommendation_keys) ? (row.recommendation_keys as string[]) : [],
             payload: (row.payload ?? {}) as ProductSnapshot['payload'],
         };
         const cmp = compareSnapshots(prevSnap, cur);
+        const currentCommercial = commercialComparison(cur.commercialFormulaVersion, cur.payload.commercial?.metricsUsed);
+        const previousCommercial = prevSnap
+            ? commercialComparison(prevSnap.commercialFormulaVersion, prevSnap.payload.commercial?.metricsUsed) : null;
+        const commercialDelta = prevSnap?.commercialScore != null && cur.commercialScore !== null
+            && compareCommercialPeriods(previousCommercial, currentCommercial)
+            ? cur.commercialScore - prevSnap.commercialScore : null;
         history.push({
             id: row.id,
             capturedAt: cur.capturedAt,
@@ -1146,6 +1242,8 @@ export async function getProductDetail(
             confidenceStatus: cur.confidenceStatus,
             commercialFormulaVersion: cur.commercialFormulaVersion,
             commercialScore: cur.commercialScore,
+            commercialDelta,
+            commercialCoverage: cur.commercialScore !== null ? currentCommercial?.nominalCoverage ?? null : null,
             trend: cmp.trend,
             scoreDelta: cmp.scoreDelta,
             confidenceDelta: cmp.confidenceDelta,
@@ -1196,11 +1294,11 @@ export async function getProductDetail(
 export async function getLogisticsCenter(client: SupabaseClient): Promise<LogisticsCenterView> {
     const nowIso = new Date().toISOString();
     const nowMs = Date.parse(nowIso);
-    const { products, policies, quotes } = await fetchCoreData(client);
+    const { products, policies, quotes, approvedLogistics } = await fetchCoreData(client);
 
     const diagnostics = products.map((p) => ({
         product: p,
-        diag: diagnoseProductShipping(p, policies, { nowIso }),
+        diag: diagnoseApprovedLogistics(p, policies, nowIso, approvedLogistics),
     }));
     const summary = buildLogisticsOverview(
         diagnostics.map((d) => d.diag),
@@ -1286,7 +1384,7 @@ export async function listRecommendations(
     if (productsRes.error) throw new Error(productsRes.error.message);
 
     const nameMap = new Map(((productsRes.data ?? []) as Array<{ id: number; nome: string }>).map((p) => [p.id, p.nome]));
-    const all = ((suggestionsRes.data ?? []) as SuggestionRow[]).map(mapSuggestionRow);
+    const all = visibleSuggestions((suggestionsRes.data ?? []) as SuggestionRow[]);
 
     const countsByState: Record<RecommendationState, number> = {
         open: 0,
@@ -1406,8 +1504,9 @@ export async function recalculateMerchantIntelligence(
             ? beginRecord.started_at
             : new Date().toISOString();
 
-    const { products, policies, statuses, issues, integration, latestSyncJob, suggestions, health } =
-        await fetchCoreData(client);
+    const rcData = resolveMerchantRcFlags().enabled ? await fetchRcRecalculationData(client) : null;
+    const { products, policies, statuses, issues, integration, latestSyncJob, suggestions, approvedLogistics, health } =
+        rcData ?? await fetchCoreData(client);
 
     const statusByProduct = new Map(statuses.map((s) => [s.produto_id, s]));
     const issuesByProduct = new Map<number, MerchantIssueRow[]>();
@@ -1428,6 +1527,11 @@ export async function recalculateMerchantIntelligence(
     const syncIndicators = resolveSyncIndicators(integration, latestSyncJob, health);
     const { responseComplete } = syncIndicators;
 
+    const commercial = await loadRcCommercial(client, products.map((product) => ({
+        id: product.id, createdAt: product.created_at ?? null,
+        categoryId: product.categoria_id, price: toFiniteNumber(product.preco),
+    })), nowIso, integration?.merchant_account_id);
+
     const scoreRows: Array<Record<string, unknown>> = [];
     const snapshotRows: Array<Record<string, unknown>> = [];
     const recRows: Array<Record<string, unknown>> = [];
@@ -1437,12 +1541,16 @@ export async function recalculateMerchantIntelligence(
     for (const product of products) {
         const st = statusByProduct.get(product.id);
         const prodIssues = issuesByProduct.get(product.id) ?? [];
-        const shipping = health.policiesQueryFailed ? null : diagnoseProductShipping(product, policies, { nowIso });
+        const shipping = health.policiesQueryFailed ? null : diagnoseApprovedLogistics(product, policies, nowIso, approvedLogistics);
         const scoringInput = buildScoringInput(product, st, prodIssues, shipping, responseComplete, nowIso, health);
         const initialScores = calculateProductScores(scoringInput, null, nowIso);
 
         const ruleInput = buildRuleInput(product, st, prodIssues, shipping, initialScores);
         const currentRecs = evaluateRecommendations(ruleInput, nowIso);
+        const commercialFinding = commercial?.get(product.id);
+        if (commercialFinding) currentRecs.push(...findRcCommercialRecommendations(
+            product.id, commercialFinding, initialScores.technical.score, nowIso,
+        ));
         const currentKeySet = new Set(currentRecs.map((r) => r.stableKey));
 
         // F04: Per-recommendation / per-rule evidence eligibility check
@@ -1491,6 +1599,7 @@ export async function recalculateMerchantIntelligence(
 
         const openKeys = reconciled.merged.filter((r) => r.state === 'open').map((r) => r.stableKey);
         const finalScores = calculateProductScores(scoringInput, null, nowIso, openKeys);
+        if (commercialFinding) finalScores.commercial = commercialFinding.commercial;
 
         scoreRows.push({
             produto_id: product.id,
@@ -1566,7 +1675,7 @@ export async function recalculateMerchantIntelligence(
 
     const resolvableStableKeysList = Array.from(allResolvableKeys).sort();
 
-    const { data: rpcData, error: rpcError } = await client.rpc('commit_merchant_intelligence_recalculation', {
+    const params = {
         p_actor: actor,
         p_calculated_at: nowIso,
         p_scores: scoreRows,
@@ -1575,7 +1684,10 @@ export async function recalculateMerchantIntelligence(
         p_reconciled_product_ids: Array.from(productsWithResolvableEvidence),
         p_recalc_generation: recalcGeneration,
         p_resolvable_stable_keys: resolvableStableKeysList,
-    });
+    };
+    const { data: rpcData, error: rpcError } = rcData
+        ? await client.rpc('commit_merchant_rc_recalculation', { ...params, p_evidence_revision: rcData.revision })
+        : await client.rpc('commit_merchant_intelligence_recalculation', params);
 
     if (rpcError) {
         throw new Error(rpcError.message);

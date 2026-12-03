@@ -2,6 +2,7 @@
  * Merchant 3.0 Beta — snapshots históricos, comparação e retenção (puro/determinístico).
  */
 import type { ProductSnapshotInput, SnapshotTrend } from '../types.ts';
+import { commercialComparison } from '../../merchant-rc/commercial-comparability.ts';
 import { canonicalJson, sha256Hex } from './hash.ts';
 
 /** Variação mínima (pontos) para considerar melhora/piora. */
@@ -47,6 +48,7 @@ export function snapshotContent(input: ProductSnapshotInput): unknown {
             formulaVersion: input.commercial.formulaVersion,
             status: input.commercial.status,
             score: input.commercial.score,
+            comparison: commercialComparison(input.commercial.formulaVersion, input.commercial.metricsUsed) ?? undefined,
         },
         recommendationKeys: [...input.recommendationKeys].sort(),
     };

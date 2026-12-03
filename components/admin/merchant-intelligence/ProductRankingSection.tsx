@@ -2,8 +2,9 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowUpDown, Search, SlidersHorizontal } from 'lucide-react';
-import type { RecommendationSeverity } from '@/lib/merchant-intelligence/types';
+import type { CommercialComponentId, RecommendationSeverity } from '@/lib/merchant-intelligence/types';
 import type { ProductRankingItemView, ProductRankingView } from '@/lib/merchant-intelligence/view-types';
+import { COMMERCIAL_COMPONENT_LABELS, commercialComparisonGroup } from '@/lib/merchant-rc/commercial-comparability';
 import {
     CARD_STYLE,
     INPUT_STYLE,
@@ -166,7 +167,15 @@ export default function ProductRankingSection({
         return [...matches].sort((a: ProductRankingItemView, b: ProductRankingItemView) => {
             if (sortKey === 'technicalScore') return compareNullableNumber(a.technicalScore, b.technicalScore, sortDir);
             if (sortKey === 'confidenceScore') return compareNullableNumber(a.confidenceScore, b.confidenceScore, sortDir);
-            if (sortKey === 'commercialScore') return compareNullableNumber(a.commercialScore, b.commercialScore, sortDir);
+            if (sortKey === 'commercialScore') {
+                const aComparison = a.commercialComparison ?? null;
+                const bComparison = b.commercialComparison ?? null;
+                const aGroup = commercialComparisonGroup(aComparison);
+                const bGroup = commercialComparisonGroup(bComparison);
+                if (aGroup === bGroup && aGroup) return compareNullableNumber(a.commercialScore, b.commercialScore, sortDir);
+                return (bComparison?.nominalCoverage ?? 0) - (aComparison?.nominalCoverage ?? 0)
+                    || aGroup.localeCompare(bGroup) || a.name.localeCompare(b.name, 'pt-BR');
+            }
             if (sortKey === 'openRecommendationsCount') {
                 const diff = a.openRecommendationsCount - b.openRecommendationsCount;
                 if (diff !== 0) return sortDir === 'asc' ? diff : -diff;
@@ -349,7 +358,7 @@ export default function ProductRankingSection({
                         >
                             <option value="technicalScore">Ordenar: Saúde Técnica</option>
                             <option value="confidenceScore">Ordenar: Confiança</option>
-                            <option value="commercialScore">Ordenar: Performance</option>
+                            <option value="commercialScore">Performance por composição</option>
                             <option value="openRecommendationsCount">Ordenar: Recomendações</option>
                             <option value="name">Ordenar: Nome</option>
                             <option value="updatedAt">Ordenar: Atualização</option>
@@ -461,9 +470,17 @@ export default function ProductRankingSection({
                                             <td style={TABLE_TD_STYLE}>
                                                 <ScorePill
                                                     score={item.commercialScore}
-                                                    status={item.commercialStatus}
+                                                    status={item.commercialComparison && item.commercialComparison.nominalCoverage < 100 ? 'provisional' : item.commercialStatus}
                                                     insufficientLabel="Aguardando dados"
                                                 />
+                                                {item.commercialScore !== null && (
+                                                    <div style={{ color: '#9ca3af', fontSize: '0.72rem' }} title={item.commercialComparison?.componentSet
+                                                        .split('+').map((id) => COMMERCIAL_COMPONENT_LABELS[id as CommercialComponentId]).join(', ')}>
+                                                        {item.commercialComparison
+                                                            ? `${item.commercialComparison.nominalCoverage}% de cobertura · ${item.commercialComparison.componentSet.split('+').length} componentes`
+                                                            : 'Cobertura indisponível'}
+                                                    </div>
+                                                )}
                                             </td>
                                             <td style={TABLE_TD_STYLE}>
                                                 <StatusBadge label={gStatus.label} tone={gStatus.tone} />

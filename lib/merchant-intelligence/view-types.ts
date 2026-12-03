@@ -14,6 +14,7 @@ import type {
     SnapshotTrend,
     TechnicalHealthResult,
 } from './types';
+import type { CommercialComparison } from '../merchant-rc/commercial-comparability';
 
 export interface DestinationCountrySummary {
     reportingContext: string;
@@ -67,6 +68,7 @@ export interface IntelligenceOverviewView {
         averageScore: number | null;
         status: 'available' | 'insufficient_data';
         evaluatedCount: number;
+        provisionalCount?: number;
         reason: string;
         formulaVersion: string;
     };
@@ -131,6 +133,7 @@ export interface ProductRankingItemView {
     provisionalTechnical: boolean;
     commercialScore: number | null;
     commercialStatus: CommercialPerformanceResult['status'];
+    commercialComparison?: CommercialComparison | null;
     googleStatus: string;
     shippingSummary: {
         isManual: boolean;
@@ -167,6 +170,8 @@ export interface ProductSnapshotHistoryItemView {
     confidenceStatus: string;
     commercialFormulaVersion: string;
     commercialScore: number | null;
+    commercialDelta?: number | null;
+    commercialCoverage?: number | null;
     trend: SnapshotTrend;
     scoreDelta: number | null;
     confidenceDelta: number | null;

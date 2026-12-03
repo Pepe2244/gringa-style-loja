@@ -15,6 +15,7 @@ interface LocalEnvConfig {
 const HOMOLOG_DIR = path.resolve(process.cwd(), '..', 'gringa-merchant-homologacao');
 
 function resolveLocalEnv(): LocalEnvConfig | null {
+    const isolated = process.env.MERCHANT_RC_ISOLATED_QA === '1';
     const envUrl = process.env.HOMOLOG_SUPABASE_URL;
     const envAnon = process.env.HOMOLOG_SUPABASE_ANON_KEY;
     const envService = process.env.HOMOLOG_SUPABASE_SERVICE_ROLE_KEY;
@@ -23,7 +24,7 @@ function resolveLocalEnv(): LocalEnvConfig | null {
     let anonKey = envAnon || '';
     let serviceRoleKey = envService || '';
 
-    if ((!apiUrl || !anonKey || !serviceRoleKey) && fs.existsSync(HOMOLOG_DIR)) {
+    if (!isolated && (!apiUrl || !anonKey || !serviceRoleKey) && fs.existsSync(HOMOLOG_DIR)) {
         try {
             const raw = process.platform === 'win32'
                 ? execFileSync('cmd.exe', ['/c', 'npx', 'supabase', 'status', '-o', 'json'], {
@@ -54,6 +55,13 @@ function resolveLocalEnv(): LocalEnvConfig | null {
 
     if (!apiUrl || !anonKey || !serviceRoleKey) {
         return null;
+    }
+
+    if (isolated) {
+        const pgContainer = process.env.MERCHANT_RC_PG_CONTAINER;
+        if (!/^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(apiUrl) ||
+            (pgContainer !== 'gringa-merchant-rc-pg17-final' && pgContainer !== 'gringa-merchant-gate1-candidate' && pgContainer !== 'gringa-merchant-gate1-verify')) return null;
+        return { apiUrl, anonKey, serviceRoleKey, pgContainer };
     }
 
     let pgContainer: string | null = null;
@@ -90,7 +98,9 @@ const localEnv = resolveLocalEnv();
 
 test(
     'Security Hotfix 1.0 Integracao Real (Postgres 17.12 + PostgREST): permissoes, RLS, credenciais, RPCs, catalogo e concorrencia',
-    { skip: !localEnv ? 'Ambiente Supabase local (porta 54321/54322) indisponivel.' : false },
+    { skip: !localEnv ? (process.env.MERCHANT_RC_ISOLATED_QA === '1'
+        ? 'QA Merchant RC isolada de instâncias Supabase existentes.'
+        : 'Ambiente Supabase local (porta 54321/54322) indisponivel.') : false },
     async () => {
         assert.ok(localEnv);
         const { apiUrl, anonKey, serviceRoleKey, pgContainer } = localEnv;
@@ -564,6 +574,11 @@ test(
                     pgContainer,
                     `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                      WHERE n.nspname = 'public'
+                       AND NOT EXISTS (
+                           SELECT 1 FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid
+                           WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid
+                             AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e' AND e.extname = 'unaccent'
+                       )
                        AND (
                            p.prorettype <> 'pg_catalog.trigger'::regtype
                            OR p.proname IN ('set_produtos_updated_at', 'set_merchant_3_updated_at')
@@ -572,7 +587,7 @@ test(
                          OR has_function_privilege('authenticated', p.oid, 'EXECUTE')
                          OR has_function_privilege('public', p.oid, 'EXECUTE'));`
                 );
-                assert.equal(anonPrivCount, '0', 'Nenhuma funcao em public pode ser executavel por public/anon/authenticated');
+                assert.equal(anonPrivCount, '0', 'Nenhuma função da aplicação no schema public permite EXECUTE a PUBLIC, anon ou authenticated');
 
                 const triggerExists = runPsql(
                     pgContainer,

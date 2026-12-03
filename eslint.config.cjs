@@ -9,6 +9,7 @@ module.exports = [
       '.next/**',
       '.open-next/**',
       '.wrangler/**',
+      '.temp/**',
       'node_modules/**',
       'public/sw*.js',
       'scripts/**',

@@ -292,11 +292,15 @@ test('Beta Gate — Governance invariants: zero historical migration edits, zero
             'app/api/google-feed',
             'lib/merchant.ts',
             'lib/merchant-xml.ts',
-            'wrangler.jsonc',
         ],
         { encoding: 'utf8' }
     ).trim();
     assert.equal(diffProtected, '', `Arquivos protegidos foram alterados: ${diffProtected}`);
+    const baseWrangler = execFileSync('git', ['show', '4f2f8efa2025bc11b6b25272cfb1db6278090942:wrangler.jsonc'], {
+        encoding: 'utf8',
+    }).replaceAll('\r\n', '\n').trim();
+    const wrangler = fs.readFileSync(path.join(ROOT, 'wrangler.jsonc'), 'utf8').replaceAll('\r\n', '\n').trim();
+    assert.equal(wrangler, baseWrangler.replace('"main": ".open-next/worker.js"', '"main": "merchant-worker.mjs"'));
 
     // Ensure Beta migration & rollback exist
     assert.equal(

@@ -1,5 +1,6 @@
 import Link from 'next/link';
 import type { Metadata } from 'next';
+import { CookiePreferencesButton } from '@/components/CookieConsent';
 import { BreadcrumbSchema, WebPageSchema } from '@/components/SEO/StructuredData';
 
 import { buildCanonicalUrl, buildWhatsAppUrl, getWhatsAppFormatted, siteConfig } from '@/lib/site-config';
@@ -106,7 +107,7 @@ export default function PrivacyPage() {
                         </p>
                         <ul className="list-disc pl-6 space-y-2 text-zinc-300">
                             <li><strong>Carrinho de Compras:</strong> Utilizamos o &quot;LocalStorage&quot; do seu dispositivo para guardar os itens que você colocou no carrinho. Assim, mesmo que você feche a aba, seus produtos não se perdem. Nenhuma informação pessoal é enviada nesse processo passivo.</li>
-                            <li><strong>Google Analytics e Ahrefs:</strong> Utilizamos ferramentas de métricas de forma agrupada e autônoma, com base em legítimo interesse após seu consentimento explícito. Coletamos dados de navegação base (como páginas visitadas e tempo no site) para otimizar velocidade e oferecer os melhores produtos. Você pode gerenciar consentimentos via banner de cookies no site.</li>
+                            <li><strong>Google Analytics e Ahrefs:</strong> Com seu consentimento, usamos métricas de navegação, como páginas visitadas e tempo no site, para melhorar a loja. <CookiePreferencesButton />.</li>
                             <li><strong>Cookies Essenciais:</strong> Utilizados para funcionamento básico do site (ex.: sessão de carrinho). Não requerem consentimento prévio e são sempre ativos.</li>
                         </ul>
 

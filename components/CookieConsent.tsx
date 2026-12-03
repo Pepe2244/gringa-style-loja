@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { revokeMerchantAnalyticsAttribution } from '@/app/actions/analytics';
 
 export default function CookieConsent() {
     const [show, setShow] = useState(false);
@@ -12,6 +13,9 @@ export default function CookieConsent() {
             ?.split('=')[1];
 
         setShow(consent !== 'true' && consent !== 'false');
+        const open = () => setShow(true);
+        window.addEventListener('openCookiePreferences', open);
+        return () => window.removeEventListener('openCookiePreferences', open);
     }, []);
 
     const accept = () => {
@@ -21,8 +25,13 @@ export default function CookieConsent() {
     };
 
     const reject = () => {
+        const wasGranted = document.cookie.split(';').some(cookie => cookie.trim() === 'cookie-consent=true');
         document.cookie = `cookie-consent=false; path=/; max-age=31536000; SameSite=Lax${location.protocol === 'https:' ? '; Secure' : ''}`;
         setShow(false);
+        window.dispatchEvent(new Event('cookieConsentDenied'));
+        void revokeMerchantAnalyticsAttribution().catch(() => undefined).finally(() => {
+            if (wasGranted) location.reload();
+        });
     };
 
     if (!show) return null;
@@ -89,5 +98,13 @@ export default function CookieConsent() {
                 </button>
             </div>
         </div>
+    );
+}
+
+export function CookiePreferencesButton() {
+    return (
+        <button type="button" className="underline" onClick={() => window.dispatchEvent(new Event('openCookiePreferences'))}>
+            Gerenciar cookies analíticos
+        </button>
     );
 }

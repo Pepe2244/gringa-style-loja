@@ -5,6 +5,7 @@ import {
     ShippingInputError,
     type ShippingQuoteInput,
 } from '@/lib/shipping';
+import { ManualShippingRequired } from '@/lib/merchant-rc/public-shipping';
 
 export async function POST(request: Request) {
     let countryForFallback = 'BR';
@@ -25,6 +26,10 @@ export async function POST(request: Request) {
         const options = await quoteShipping(input);
         return NextResponse.json(options);
     } catch (error) {
+        if (error instanceof ManualShippingRequired) {
+            return NextResponse.json({ error: error.message, shipping_quote_kind: 'manual', tariff_source: 'manual' },
+                { status: error.status });
+        }
         if (error instanceof ShippingInputError) {
             return NextResponse.json({ error: error.message }, { status: error.status });
         }

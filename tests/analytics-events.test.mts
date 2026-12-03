@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-    flushPendingEvents,
+    flushPendingEvents, trackEvent, trackMerchantFunnelEvent,
     trackBeginCheckout,
     trackSelectItem,
 } from '../utils/analytics.ts';
+
+test.beforeEach(() => {
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: { cookie: 'cookie-consent=true' } });
+});
+test.afterEach(() => {
+    Reflect.deleteProperty(globalThis, 'document');
+});
 
 test('trackSelectItem routes through trackAnalyticsEvent with select_item and avoids double gtag calls', () => {
     const originalWindow = (globalThis as any).window;
@@ -43,11 +50,11 @@ test('trackSelectItem routes through trackAnalyticsEvent with select_item and av
     }
 });
 
-test('trackSelectItem queues when gtag and trackAnalyticsEvent are absent and flushes once', () => {
+test('trackSelectItem queues in a consented browser before the tag loads and flushes once', () => {
     const originalWindow = (globalThis as any).window;
     const gtagCalls: any[] = [];
 
-    delete (globalThis as any).window;
+    (globalThis as any).window = {};
 
     try {
         trackSelectItem(34, 'Carneira Exclusiva', 250);
@@ -76,6 +83,26 @@ test('trackSelectItem queues when gtag and trackAnalyticsEvent are absent and fl
         } else {
             (globalThis as any).window = originalWindow;
         }
+    }
+});
+
+test('SSR and denial discard events and the browser never emits purchase', () => {
+    const calls: unknown[][] = [];
+    delete (globalThis as any).window;
+    trackSelectItem(1, 'Catálogo');
+    (globalThis as any).window = { gtag: (...args: unknown[]) => calls.push(args), merchantFunnelEnabled: true };
+    try {
+        flushPendingEvents();
+        trackEvent('purchase', { transaction_id: 'invalid' });
+        document.cookie = 'cookie-consent=false';
+        trackMerchantFunnelEvent('whatsapp_click', 'checkout_carrinho');
+        assert.equal(calls.length, 0);
+        document.cookie = 'cookie-consent=true';
+        trackMerchantFunnelEvent('generate_lead', 'checkout_carrinho');
+        trackMerchantFunnelEvent('whatsapp_click', 'checkout_carrinho');
+        assert.deepEqual(calls.map(call => call[1]), ['generate_lead', 'whatsapp_click']);
+    } finally {
+        delete (globalThis as any).window;
     }
 });
 

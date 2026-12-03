@@ -32,7 +32,8 @@ import {
     formatSeverity,
 } from './ui-helpers';
 
-export type IntelligenceTabId = 'overview' | 'products' | 'logistics' | 'recommendations';
+export type IntelligenceTabId = 'overview' | 'products' | 'logistics' | 'recommendations' |
+    'merchant_reports' | 'search_console' | 'ga4' | 'sales' | 'specifications' | 'operations' | 'settings' | 'audit';
 
 export interface OverviewSectionProps {
     overview: IntelligenceOverviewView;
@@ -328,7 +329,10 @@ export default function OverviewSection({
                     </div>
                     <div style={{ marginTop: '8px', fontSize: '0.76rem', color: '#9ca3af', lineHeight: 1.4 }}>
                         {overview.commercialPerformance.reason ||
-                            `Avaliados: ${overview.commercialPerformance.evaluatedCount}`}
+                            `${overview.commercialPerformance.evaluatedCount} produtos com 100% de cobertura no mesmo período`}
+                        {(overview.commercialPerformance.provisionalCount ?? 0) > 0 && (
+                            <div>{overview.commercialPerformance.provisionalCount} pontuações provisórias exibidas por produto.</div>
+                        )}
                     </div>
                     <div style={{ marginTop: '4px', fontSize: '0.7rem', color: '#6b7280' }}>
                         Fórmula: {overview.commercialPerformance.formulaVersion}

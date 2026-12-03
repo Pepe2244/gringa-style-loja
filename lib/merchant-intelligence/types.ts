@@ -92,11 +92,43 @@ export interface DataConfidenceResult {
     components: DataConfidenceComponent[];
 }
 
+export type CommercialComponentId = 'ctr' | 'trend' | 'cart' | 'category';
+
+export interface CommercialFormulaEvidence {
+    quality: 'complete' | 'provisional' | 'insufficient';
+    nominalCoverage: number;
+    componentSet: string | null;
+    components: Array<{
+        id: CommercialComponentId;
+        score: number | null;
+        nominalWeight: number;
+        effectiveWeight: number;
+        evidence: string;
+        limitation: string;
+    }>;
+}
+
 export interface CommercialPerformanceMetrics {
     impressions?: number | null;
     clicks?: number | null;
     ctr?: number | null;
     productViews?: number | null;
+    addToCarts?: number | null;
+    checkoutStarts?: number | null;
+    periodStart?: string;
+    periodEnd?: string;
+    cohortSize?: number;
+    formulaEvidence?: CommercialFormulaEvidence;
+    coverage?: Partial<Record<'merchant_reports' | 'search_console' | 'ga4', {
+        current_days: number;
+        prior_days: number;
+        collected_at: string | null;
+        prior_collected_at?: string | null;
+        oldest_current_collection_at?: string | null;
+        current_published_days?: number;
+        prior_published_days?: number;
+        stale_days?: number;
+    }>>;
     verifiedConversions?: number | null;
     confirmedRevenueBrl?: number | null;
     /** Relative trend delta (-1..+1) when two comparable periods exist. */

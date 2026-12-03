@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import { useToast } from '@/context/ToastContext';
+import { trackMerchantFunnelEvent } from '@/utils/analytics';
 
 interface ShippingOption {
     id: number;
@@ -51,6 +52,7 @@ export default function ShippingEstimator({ productId }: { productId?: number })
             
             if (Array.isArray(data) && data.length > 0) {
                 setOptions(data);
+                trackMerchantFunnelEvent('shipping_quote', 'produto');
             } else {
                 showToast('Não foi possível calcular o frete para este CEP.', 'error');
             }
