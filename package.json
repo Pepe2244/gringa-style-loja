@@ -42,7 +42,7 @@
     "eslint-config-next": "^16.4.6",
     "eslint-config-prettier": "^9.0.0",
     "prettier": "^3.0.0",
-    "sharp": "^0.33.5",
+    "sharp": "0.35.6",
     "tailwindcss": "^4",
     "typescript": "^5",
     "wrangler": "^4.151.1"
@@ -60,5 +60,11 @@
     "firefox >= 115",
     "safari >= 16.4",
     "ios >= 16.4"
-  ]
+  ],
+  "overrides": {
+    "sharp": "$sharp",
+    "@node-minify/terser": {
+      "terser": "5.51.4"
+    }
+  }
 }
