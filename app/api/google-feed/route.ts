@@ -12,7 +12,7 @@ import {
 } from '@/lib/merchant';
 import { isColumnMissingError } from '@/lib/product-service';
 
-export const revalidate = 60; // Revalida a cada 1 minuto para refletir estoque e preços rapidamente
+export const dynamic = 'force-dynamic';
 
 function isMissingShippingPoliciesTableError(error: any): boolean {
   if (!error) return false;
@@ -105,7 +105,7 @@ export async function GET() {
     return new NextResponse(xml, {
       headers: {
         'Content-Type': 'application/xml; charset=utf-8',
-        'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=120',
+        'Cache-Control': 'no-store',
       },
     });
   } catch (error) {
