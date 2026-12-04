@@ -29,6 +29,16 @@ function merchantDate(value: unknown): string {
     return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+const PROTO_NON_FINITE_DOUBLES = new Set(['NaN', 'Infinity', '-Infinity']);
+
+// Proto3 JSON encodes non-finite doubles (e.g. 0/0 CTR) as "NaN" / "Infinity" / "-Infinity".
+// Treat undefined ratios as null (unobserved/undefined) rather than 0, while keeping strict validation for invalid values.
+function readMerchantRatioMetric(value: unknown): number | null {
+    if (typeof value === 'string' && PROTO_NON_FINITE_DOUBLES.has(value)) return null;
+    if (typeof value === 'number' && !Number.isFinite(value)) return null;
+    return readMetric(value);
+}
+
 const normalizedDimensions = ['marketingMethod', 'customerCountryCode', 'storeType', 'offerId', 'categoryL1'] as const;
 
 function matchIdentity(
@@ -84,11 +94,11 @@ export async function collectMerchantReport(
             const metrics = {
                 clicks: readMetric(raw.clicks),
                 impressions: readMetric(raw.impressions),
-                ctr: readMetric(raw.clickThroughRate),
+                ctr: readMerchantRatioMetric(raw.clickThroughRate),
             } as CollectedMetricRow['metrics'];
             if (conversion) {
                 metrics.conversions = readMetric(raw.conversions);
-                metrics.conversionRate = readMetric(raw.conversionRate);
+                metrics.conversionRate = readMerchantRatioMetric(raw.conversionRate);
                 metrics.conversionValue = null;
                 if (raw.conversionValue !== undefined) {
                     const money = asRecord(raw.conversionValue);

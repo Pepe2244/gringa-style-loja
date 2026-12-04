@@ -61,6 +61,44 @@ test('Merchant organic conversions preserve currency and dates from the returned
     assert.equal(result.rows[0].dimensions.currency, 'BRL');
 });
 
+test('Merchant Reports handles non-finite Proto3 JSON ratio metrics as null while rejecting invalid metrics', async () => {
+    const ratios = await collectGoogleMetrics(merchant, fakeToken, {
+        fetchImpl: async () => json({
+            results: [
+                merchantRow({ offerId: 'zero-ctr', clicks: '0', impressions: '10', clickThroughRate: 0 }),
+                merchantRow({ offerId: 'nan-ctr', clicks: '0', impressions: '0', clickThroughRate: 'NaN' }),
+                merchantRow({ offerId: 'inf-ctr', clicks: '1', impressions: '0', clickThroughRate: 'Infinity' }),
+                merchantRow({ offerId: 'neg-inf-ctr', clicks: '0', impressions: '0', clickThroughRate: '-Infinity' }),
+                merchantRow({ offerId: 'missing-ctr', clicks: '0', impressions: '0', clickThroughRate: undefined }),
+            ],
+        }),
+    });
+    assert.equal(ratios.state, 'succeeded');
+    assert.deepEqual(ratios.rows.map((row) => row.metrics.ctr), [0, null, null, null, null]);
+
+    const conversionRatios = await collectGoogleMetrics({ ...merchant, dataset: 'organic_conversions' }, fakeToken, {
+        fetchImpl: async () => json({
+            results: [
+                merchantRow({ offerId: 'nan-conv-rate', clicks: '0', impressions: '0', clickThroughRate: 'NaN', conversions: 0, conversionRate: 'NaN' }),
+            ],
+        }),
+    });
+    assert.equal(conversionRatios.state, 'succeeded');
+    assert.equal(conversionRatios.rows[0].metrics.ctr, null);
+    assert.equal(conversionRatios.rows[0].metrics.conversionRate, null);
+
+    const invalidCtr = await collectGoogleMetrics(merchant, fakeToken, {
+        fetchImpl: async () => json({ results: [merchantRow({ clickThroughRate: 'not-a-number' })] }),
+    });
+    const invalidClicks = await collectGoogleMetrics(merchant, fakeToken, {
+        fetchImpl: async () => json({ results: [merchantRow({ clicks: 'NaN' })] }),
+    });
+    const invalidSearch = await collectGoogleMetrics(search, fakeToken, {
+        fetchImpl: async () => json({ rows: [{ keys: [day], clicks: 0, impressions: 0, ctr: 'NaN', position: 1 }] }),
+    });
+    assert.deepEqual([invalidCtr.errorCode, invalidClicks.errorCode, invalidSearch.errorCode], ['invalid_metric', 'invalid_metric', 'invalid_metric']);
+});
+
 test('Merchant Reports rejects circular pages, duplicate identities in reports and out-of-range dates', async () => {
     const cycle = await collectGoogleMetrics(merchant, fakeToken, { fetchImpl: async () => json({ nextPageToken: 'cycle' }) });
     const duplicate = await collectGoogleMetrics(merchant, fakeToken, { fetchImpl: async () => json({ results: [merchantRow(), merchantRow()] }) });
