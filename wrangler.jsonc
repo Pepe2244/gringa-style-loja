@@ -5,8 +5,10 @@
   "compatibility_date": "2026-10-12",
   "compatibility_flags": [
     "nodejs_compat",
-    "global_fetch_strictly_public"
-  ],
+    "global_fetch_strictly_public",
+    "fetch_redirect_error"
+],
+ 
   "assets": {
     "directory": ".open-next/assets",
     "binding": "ASSETS"
