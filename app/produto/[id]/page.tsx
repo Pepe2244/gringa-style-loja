@@ -56,7 +56,7 @@ interface Props {
     params: Promise<{ id: string }>;
 }
 
-export const revalidate = 3600; // Cache ISR de 1 hora (edições no admin revalidam sob demanda) para evitar tempestade de revalidação no Worker
+export const revalidate = 300; // Cache ISR curto (5 minutos) para refletir estoque e promoções rapidamente
 export const dynamicParams = true; // Garante que novos produtos criados no painel sejam gerados sob demanda
 
 export async function generateStaticParams() {
