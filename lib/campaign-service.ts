@@ -1,3 +1,4 @@
+import { cache } from 'react';
 import { unstable_cache, revalidateTag } from 'next/cache';
 import { supabase } from '@/lib/supabase';
 import { isDateWithinRange, type ActiveCampaignForPricing } from '@/lib/checkout-pricing';
@@ -61,6 +62,8 @@ const getCachedRawCampaign = unstable_cache(
     }
 );
 
+const getRequestCachedRawCampaign = cache(() => getCachedRawCampaign());
+
 /**
  * Retorna o registro completo da campanha ativa no momento,
  * validando o agendamento de data_inicio e data_fim.
@@ -69,7 +72,7 @@ const getCachedRawCampaign = unstable_cache(
 export async function getActiveCampaignFull(now = Date.now()): Promise<Campaign | null> {
     let camp: Campaign | null = null;
     try {
-        camp = await getCachedRawCampaign();
+        camp = await getRequestCachedRawCampaign();
     } catch (err) {
         console.error('[CampaignService] Erro no cache de campanha:', err);
         return null;

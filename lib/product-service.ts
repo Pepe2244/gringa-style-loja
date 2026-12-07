@@ -89,7 +89,7 @@ export async function getAllActiveProducts() {
     return products;
 }
 
-export async function getCachedCategories() {
+export const getCachedCategories = cache(async () => {
     const now = Date.now();
     if (localCategoriesCache && (now - localCategoriesCacheTime < 10000)) {
         return localCategoriesCache;
@@ -115,7 +115,7 @@ export async function getCachedCategories() {
     localCategoriesCache = categories;
     localCategoriesCacheTime = now;
     return categories;
-}
+});
 
 export async function getCachedRelatedProducts(product: any) {
     if (!product) return [];
