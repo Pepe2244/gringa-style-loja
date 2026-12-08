@@ -14,6 +14,10 @@ import {
     buildGoogleMerchantItemXml,
     escapeXml,
 } from '../lib/merchant-xml.ts';
+import {
+    buildVariantProductUrl,
+    resolveVariantOptionFromQuery,
+} from '../utils/variantSelection.ts';
 
 const FIXED_NOW = Date.parse('2026-11-15T12:00:00Z');
 const SITE_URL = 'https://gringastylebr.com.br';
@@ -202,8 +206,127 @@ test('expands structured variants when expandVariants=true, item_group_id is set
     assert.match(feed.xml, /<g:size>P<\/g:size>/);
     assert.match(feed.xml, /<g:size>M<\/g:size>/);
     assert.match(feed.xml, /<g:size>G<\/g:size>/);
+    assert.match(
+        feed.xml,
+        /<g:link>https:\/\/gringastylebr\.com\.br\/produto\/camisa-de-soldador-gringa-style\?variante=p<\/g:link>/
+    );
+    assert.match(
+        feed.xml,
+        /<g:link>https:\/\/gringastylebr\.com\.br\/produto\/camisa-de-soldador-gringa-style\?variante=m<\/g:link>/
+    );
+    assert.match(
+        feed.xml,
+        /<g:link>https:\/\/gringastylebr\.com\.br\/produto\/camisa-de-soldador-gringa-style\?variante=g<\/g:link>/
+    );
     assert.doesNotMatch(feed.xml, /<g:gtin>/);
     assert.doesNotMatch(feed.xml, /<g:mpn>/);
+});
+
+test('selectively expands Artist Series (ID 14) into 7 size offers with gs-14 and ?variante= links without changing other products', () => {
+    const artistSeries = createBaseProduct({
+        id: 14,
+        nome: 'Camiseta Gringa Style Artist Series - Estampas Exclusivas Autorais',
+        slug: 'camiseta-gringa-style-artist-series-estampas-exclusivas-autorais',
+        categoriaNome: 'Vestuário',
+        preco: 120,
+        em_estoque: true,
+        availability: 'in_stock',
+        item_group_id: 'gs-14',
+        size: 'P, M, G',
+        color: 'colorido',
+        gender: 'unisex',
+        age_group: 'adult',
+        mpn: null,
+        gtin: null,
+        variants: { tipo: 'Tamanho', opcoes: ['P', 'M', 'G', 'GG', 'XG', 'XGG', 'EXG'] },
+    });
+    const otherVariantProduct = createBaseProduct({
+        id: 6,
+        nome: 'Camisa de Soldador Gringa Style Manga Longa',
+        slug: 'camisa-de-soldador-gringa-style-manga-longa',
+        categoriaNome: 'Vestuário',
+        item_group_id: 'gs-6',
+        color: 'Preto',
+        variants: { tipo: 'Cor', opcoes: ['Preto', 'Azul', 'Verde'] },
+    });
+    const singleProduct = createBaseProduct({
+        id: 35,
+        item_group_id: null,
+        variants: null,
+    });
+
+    const catalog = [otherVariantProduct, artistSeries, singleProduct];
+
+    const baseline = buildGoogleMerchantFeedXml(catalog, {
+        siteUrl: SITE_URL,
+        now: FIXED_NOW,
+        expandVariants: false,
+    });
+    assert.equal(baseline.itemCount, 3);
+    assert.match(baseline.xml, /<g:id>14<\/g:id>/);
+
+    const pilot = buildGoogleMerchantFeedXml(catalog, {
+        siteUrl: SITE_URL,
+        now: FIXED_NOW,
+        expandVariants: false,
+        expandVariantProductIds: [14],
+    });
+    assert.equal(pilot.itemCount, 9);
+    assert.doesNotMatch(pilot.xml, /<g:id>14<\/g:id>/);
+
+    // Outros produtos permanecem sem expansão
+    assert.match(pilot.xml, /<g:id>6<\/g:id>/);
+    assert.doesNotMatch(pilot.xml, /<g:id>6-preto<\/g:id>/);
+    assert.match(pilot.xml, /<g:id>35<\/g:id>/);
+
+    const expectedSizes = [
+        { slug: 'p', size: 'P' },
+        { slug: 'm', size: 'M' },
+        { slug: 'g', size: 'G' },
+        { slug: 'gg', size: 'GG' },
+        { slug: 'xg', size: 'XG' },
+        { slug: 'xgg', size: 'XGG' },
+        { slug: 'exg', size: 'EXG' },
+    ];
+
+    const itemBlocks = [...pilot.xml.matchAll(/<item>[\s\S]*?<\/item>/g)].map((m) => m[0]);
+    const expandedItems = itemBlocks.filter((block) => /<g:id>14-/.test(block));
+    assert.equal(expandedItems.length, 7);
+
+    for (const { slug, size } of expectedSizes) {
+        const block = expandedItems.find((b) => b.includes(`<g:id>14-${slug}</g:id>`));
+        assert.ok(block, `Expected item 14-${slug}`);
+        assert.match(block, /<g:item_group_id>gs-14<\/g:item_group_id>/);
+        assert.match(block, new RegExp(`<g:size>${size}</g:size>`));
+        assert.match(
+            block,
+            new RegExp(
+                `<g:link>https://gringastylebr\\.com\\.br/produto/camiseta-gringa-style-artist-series-estampas-exclusivas-autorais\\?variante=${slug}</g:link>`
+            )
+        );
+        assert.match(block, /<g:price>120\.00 BRL<\/g:price>/);
+        assert.match(block, /<g:availability>in_stock<\/g:availability>/);
+    }
+});
+
+test('resolveVariantOptionFromQuery and buildVariantProductUrl match case-insensitive/slugified query params and fall back safely', () => {
+    const options = ['P', 'M', 'G', 'GG', 'XG', 'XGG', 'EXG'];
+    assert.equal(resolveVariantOptionFromQuery(options, 'm'), 'M');
+    assert.equal(resolveVariantOptionFromQuery(options, 'M'), 'M');
+    assert.equal(resolveVariantOptionFromQuery(options, 'xgg'), 'XGG');
+    assert.equal(resolveVariantOptionFromQuery(options, 'exg'), 'EXG');
+    assert.equal(resolveVariantOptionFromQuery(options, null), 'P');
+    assert.equal(resolveVariantOptionFromQuery(options, ''), 'P');
+    assert.equal(resolveVariantOptionFromQuery(options, 'inexistente'), 'P');
+    assert.equal(resolveVariantOptionFromQuery([], 'm'), '');
+
+    assert.equal(
+        buildVariantProductUrl(
+            'https://gringastylebr.com.br/produto/camiseta-gringa-style-artist-series-estampas-exclusivas-autorais',
+            'XGG'
+        ),
+        'https://gringastylebr.com.br/produto/camiseta-gringa-style-artist-series-estampas-exclusivas-autorais?variante=xgg'
+    );
 });
 
 test('merchant_image_url priority, video filtering and dead legacy Supabase URL rejection', () => {

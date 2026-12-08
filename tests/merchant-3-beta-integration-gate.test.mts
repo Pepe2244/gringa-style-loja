@@ -27,6 +27,8 @@ import {
     transitionRecommendationState,
 } from '../lib/merchant-intelligence/recommendations/index.ts';
 import { resolveMerchant3BetaFlags } from '../lib/merchant-intelligence/flags.ts';
+import { buildGoogleMerchantFeedXml } from '../lib/merchant-xml.ts';
+import type { MerchantProductInput } from '../lib/merchant.ts';
 
 const ROOT = process.cwd();
 const NOW = '2026-12-02T15:00:00.000Z';
@@ -291,11 +293,14 @@ test('Beta Gate — Governance invariants: zero historical migration edits, zero
             'supabase/migrations/20261207000000_security_hotfix_1_2_storage.sql',
             'app/api/google-feed',
             'lib/merchant.ts',
-            'lib/merchant-xml.ts',
         ],
         { encoding: 'utf8' }
     ).trim();
     assert.equal(diffProtected, '', `Arquivos protegidos foram alterados: ${diffProtected}`);
+
+    const publicFeedRoute = fs.readFileSync(path.join(ROOT, 'app/api/google-feed/route.ts'), 'utf8');
+    assert.match(publicFeedRoute, /expandVariants:\s*false\b/);
+    assert.doesNotMatch(publicFeedRoute, /expandVariantProductIds/);
     const baseWrangler = execFileSync('git', ['show', '4f2f8efa2025bc11b6b25272cfb1db6278090942:wrangler.jsonc'], {
         encoding: 'utf8',
     }).replaceAll('\r\n', '\n').trim();
@@ -311,4 +316,125 @@ test('Beta Gate — Governance invariants: zero historical migration edits, zero
         fs.existsSync(path.join(ROOT, 'supabase/rollbacks/20261208000000_merchant_3_0_beta_intelligence_rollback.sql')),
         true
     );
+});
+
+test('Beta Gate — Merchant XML contract: default feed unchanged and selective preview expands only ID 14 into 7 offers', () => {
+    const siteUrl = 'https://gringastylebr.com.br';
+    const now = Date.parse(NOW);
+    const catalog: MerchantProductInput[] = [
+        {
+            id: 6,
+            nome: 'Camisa de Soldador Gringa Style Manga Longa',
+            slug: 'camisa-de-soldador-gringa-style-manga-longa',
+            descricao: 'Camisa de soldador profissional com proteção térmica.',
+            preco: 199.9,
+            categoria_id: 4,
+            categoriaNome: 'Vestuário',
+            em_estoque: true,
+            availability: 'in_stock',
+            imagens: ['https://cdn.example.com/6.webp'],
+            brand: 'Gringa Style',
+            mpn: 'GS-006',
+            weight: 0.4,
+            merchant_enabled: true,
+            item_group_id: 'gs-6',
+            color: 'Preto',
+            variants: { tipo: 'Cor', opcoes: ['Preto', 'Azul', 'Verde'] },
+        },
+        {
+            id: 14,
+            nome: 'Camiseta Gringa Style Artist Series - Estampas Exclusivas Autorais',
+            slug: 'camiseta-gringa-style-artist-series-estampas-exclusivas-autorais',
+            descricao: 'Camiseta exclusiva Artist Series em algodão penteado.',
+            preco: 120,
+            categoria_id: 4,
+            categoriaNome: 'Vestuário',
+            em_estoque: true,
+            availability: 'in_stock',
+            imagens: ['https://cdn.example.com/14.webp'],
+            brand: 'Gringa Style',
+            weight: 0.3,
+            merchant_enabled: true,
+            item_group_id: 'gs-14',
+            color: 'colorido',
+            size: 'P, M, G',
+            gender: 'unisex',
+            age_group: 'adult',
+            variants: { tipo: 'Tamanho', opcoes: ['P', 'M', 'G', 'GG', 'XG', 'XGG', 'EXG'] },
+        },
+        {
+            id: 35,
+            nome: 'Máscara de Solda Gringa Style Couro Legítimo',
+            slug: 'mascara-de-solda-gringa-style-couro-legitimo',
+            descricao: 'Máscara de solda confeccionada em couro legítimo.',
+            preco: 599.9,
+            categoria_id: 6,
+            categoriaNome: 'Máscaras de Solda',
+            em_estoque: true,
+            availability: 'in_stock',
+            imagens: ['https://cdn.example.com/35.webp'],
+            brand: 'Gringa Style',
+            mpn: 'GS-035',
+            weight: 0.7,
+            merchant_enabled: true,
+        },
+    ];
+
+    const defaultOmitted = buildGoogleMerchantFeedXml(catalog, { siteUrl, now });
+    const defaultExplicitFalse = buildGoogleMerchantFeedXml(catalog, {
+        siteUrl,
+        now,
+        expandVariants: false,
+    });
+
+    assert.equal(defaultOmitted.xml, defaultExplicitFalse.xml);
+    assert.equal(defaultOmitted.itemCount, 3);
+    assert.match(defaultOmitted.xml, /<g:id>14<\/g:id>/);
+    assert.match(defaultOmitted.xml, /<g:id>6<\/g:id>/);
+    assert.match(defaultOmitted.xml, /<g:id>35<\/g:id>/);
+    assert.doesNotMatch(defaultOmitted.xml, /\?variante=/);
+    assert.doesNotMatch(defaultOmitted.xml, /<g:id>14-p<\/g:id>/);
+    assert.doesNotMatch(defaultOmitted.xml, /<g:id>6-preto<\/g:id>/);
+
+    const pilot14 = buildGoogleMerchantFeedXml(catalog, {
+        siteUrl,
+        now,
+        expandVariants: false,
+        expandVariantProductIds: [14],
+    });
+
+    assert.equal(pilot14.itemCount, 9);
+    assert.doesNotMatch(pilot14.xml, /<g:id>14<\/g:id>/);
+
+    const expectedSizes = [
+        { slug: 'p', size: 'P' },
+        { slug: 'm', size: 'M' },
+        { slug: 'g', size: 'G' },
+        { slug: 'gg', size: 'GG' },
+        { slug: 'xg', size: 'XG' },
+        { slug: 'xgg', size: 'XGG' },
+        { slug: 'exg', size: 'EXG' },
+    ];
+    const pilotItems = [...pilot14.xml.matchAll(/        <item>[\s\S]*?<\/item>/g)].map((m) => m[0]);
+    const defaultItems = [...defaultExplicitFalse.xml.matchAll(/        <item>[\s\S]*?<\/item>/g)].map((m) => m[0]);
+
+    for (const { slug, size } of expectedSizes) {
+        const block = pilotItems.find((item) => item.includes(`<g:id>14-${slug}</g:id>`));
+        assert.ok(block, `Expected expanded offer 14-${slug}`);
+        assert.match(block, /<g:item_group_id>gs-14<\/g:item_group_id>/);
+        assert.match(block, new RegExp(`<g:size>${size}</g:size>`));
+        assert.match(
+            block,
+            new RegExp(
+                `<g:link>https://gringastylebr\\.com\\.br/produto/camiseta-gringa-style-artist-series-estampas-exclusivas-autorais\\?variante=${slug}</g:link>`
+            )
+        );
+    }
+
+    for (const untouchedId of ['6', '35']) {
+        const baselineItem = defaultItems.find((item) => item.includes(`<g:id>${untouchedId}</g:id>`));
+        const pilotItem = pilotItems.find((item) => item.includes(`<g:id>${untouchedId}</g:id>`));
+        assert.ok(baselineItem && pilotItem, `Expected untouched item ${untouchedId}`);
+        assert.equal(pilotItem, baselineItem);
+    }
 });

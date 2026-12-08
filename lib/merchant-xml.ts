@@ -1,4 +1,4 @@
-import { slugify } from '../utils/slugify.ts';
+import { buildVariantProductUrl, buildVariantQuerySlug } from '../utils/variantSelection.ts';
 import type { ActiveCampaignForPricing } from './checkout-pricing.ts';
 import { siteConfig } from './site-config.ts';
 import {
@@ -58,6 +58,7 @@ function renderSingleItemXml(
     overrides: {
         itemId: string;
         itemTitle: string;
+        link?: string;
         color?: string | null;
         size?: string | null;
         isExpandedVariant?: boolean;
@@ -79,7 +80,7 @@ function renderSingleItemXml(
     lines.push(
         `            <g:title>${escapeXml(itemTitle)}</g:title>`,
         `            <g:description>${escapeXml(description)}</g:description>`,
-        `            <g:link>${escapeXml(resolved.link)}</g:link>`,
+        `            <g:link>${escapeXml(overrides.link ?? resolved.link)}</g:link>`,
         `            <g:image_link>${escapeXml(resolved.imageLink)}</g:image_link>`
     );
 
@@ -213,10 +214,25 @@ function renderSingleItemXml(
     return lines.join('\n');
 }
 
+function normalizeExpandedProductIdSet(
+    ids?: ReadonlyArray<number | string> | ReadonlySet<number | string>
+): Set<string> | null {
+    if (!ids) return null;
+    const normalized = new Set<string>();
+    for (const value of ids) {
+        const str = String(value ?? '').trim();
+        if (str) {
+            normalized.add(str);
+        }
+    }
+    return normalized.size > 0 ? normalized : null;
+}
+
 function buildItemsFromDiagnostic(
     diagnostic: MerchantProductDiagnostic,
     product: MerchantProductInput,
-    expandVariants = false
+    expandVariants = false,
+    expandProductIds?: ReadonlySet<string> | null
 ): { xml: string; count: number } | null {
     if (!diagnostic.eligibleForFeed) return null;
 
@@ -224,8 +240,15 @@ function buildItemsFromDiagnostic(
     const rawOptions = Array.isArray(product.variants?.opcoes)
         ? product.variants.opcoes.map((opt) => cleanMerchantText(String(opt ?? ''))).filter(Boolean)
         : [];
+    const shouldExpandForProduct =
+        expandVariants ||
+        Boolean(
+            expandProductIds &&
+                (expandProductIds.has(resolved.id) ||
+                    (resolved.numericId !== null && expandProductIds.has(String(resolved.numericId))))
+        );
 
-    if (expandVariants && resolved.itemGroupId && rawOptions.length > 1) {
+    if (shouldExpandForProduct && resolved.itemGroupId && rawOptions.length > 1) {
         const variantType = cleanMerchantText(product.variants?.tipo).toLowerCase();
         const isSizeType = ['tamanho', 'size', 'numeracao', 'numeração'].includes(variantType);
         const isColorType = ['cor', 'color'].includes(variantType);
@@ -234,7 +257,7 @@ function buildItemsFromDiagnostic(
         const renderedItems: string[] = [];
 
         rawOptions.forEach((option, index) => {
-            const optionSlug = slugify(option) || `v${index + 1}`;
+            const optionSlug = buildVariantQuerySlug(option, index);
             let itemId = `${resolved.id}-${optionSlug}`;
             if (seenIds.has(itemId)) {
                 itemId = `${itemId}-${index + 1}`;
@@ -243,11 +266,13 @@ function buildItemsFromDiagnostic(
 
             const itemTitle =
                 !isSizeType && !isColorType ? appendVariantTitle(resolved.title, option) : resolved.title;
+            const itemLink = buildVariantProductUrl(resolved.link, option, index);
 
             renderedItems.push(
                 renderSingleItemXml(diagnostic, {
                     itemId,
                     itemTitle,
+                    link: itemLink,
                     color: isColorType ? option : resolved.color,
                     size: isSizeType ? option : resolved.size,
                     isExpandedVariant: true,
@@ -290,6 +315,7 @@ export interface MerchantFeedXmlOptions {
     shippingPoliciesByLabel?: ShippingPolicyLookup;
     now?: number;
     expandVariants?: boolean;
+    expandVariantProductIds?: ReadonlyArray<number | string> | ReadonlySet<number | string>;
 }
 
 export interface MerchantFeedXmlResult {
@@ -307,6 +333,7 @@ export function buildGoogleMerchantFeedXml(
 ): MerchantFeedXmlResult {
     const siteUrl = (options?.siteUrl || siteConfig.appUrl).trim().replace(/\/+$/, '');
     const expandVariants = options?.expandVariants === true;
+    const expandProductIds = normalizeExpandedProductIdSet(options?.expandVariantProductIds);
     const diagnostic = validateMerchantCatalog(products, {
         siteUrl,
         activeCampaign: options?.activeCampaign,
@@ -320,7 +347,12 @@ export function buildGoogleMerchantFeedXml(
     let itemCount = 0;
 
     diagnostic.items.forEach((itemDiagnostic, index) => {
-        const rendered = buildItemsFromDiagnostic(itemDiagnostic, products[index], expandVariants);
+        const rendered = buildItemsFromDiagnostic(
+            itemDiagnostic,
+            products[index],
+            expandVariants,
+            expandProductIds
+        );
         if (rendered) {
             itemChunks.push(rendered.xml);
             itemCount += rendered.count;

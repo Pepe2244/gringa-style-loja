@@ -36,6 +36,7 @@ import { useRecentlyViewedStore } from '@/store/useRecentlyViewedStore';
 import { useAnalytics } from '@/components/AdvancedAnalytics';
 import { buildStorageUrl, buildWhatsAppUrl } from '@/lib/site-config';
 import { getCanonicalProductSlug } from '@/utils/slugify';
+import { resolveVariantOptionFromQuery, VARIANT_QUERY_PARAM } from '@/utils/variantSelection';
 import { trackSelectItem } from '@/utils/analytics';
 
 const isColumnMissingError = (error: unknown): boolean => {
@@ -129,11 +130,28 @@ export default function ProductPageContent({
     const setupProductState = useCallback((data: Product) => {
         const variants = data.variants as unknown as ProductVariant | null;
         if (variants && Array.isArray(variants.opcoes) && variants.opcoes.length > 0) {
-            setSelectedVariant(variants.opcoes[0]);
+            const queryVariant =
+                typeof window !== 'undefined'
+                    ? new URLSearchParams(window.location.search).get(VARIANT_QUERY_PARAM)
+                    : null;
+            setSelectedVariant(resolveVariantOptionFromQuery(variants.opcoes, queryVariant));
         } else {
             setSelectedVariant('');
         }
     }, []);
+
+    useEffect(() => {
+        const variants = product?.variants as unknown as ProductVariant | null | undefined;
+        if (!variants || !Array.isArray(variants.opcoes) || variants.opcoes.length === 0) {
+            return;
+        }
+        const handlePopState = () => {
+            const queryVariant = new URLSearchParams(window.location.search).get(VARIANT_QUERY_PARAM);
+            setSelectedVariant(resolveVariantOptionFromQuery(variants.opcoes, queryVariant));
+        };
+        window.addEventListener('popstate', handlePopState);
+        return () => window.removeEventListener('popstate', handlePopState);
+    }, [product]);
 
     const fetchRelatedProducts = useCallback(async (currentProduct: Product) => {
         const buildRelatedQuery = (columns: string) => {
