@@ -36,7 +36,7 @@ import { useRecentlyViewedStore } from '@/store/useRecentlyViewedStore';
 import { useAnalytics } from '@/components/AdvancedAnalytics';
 import { buildStorageUrl, buildWhatsAppUrl } from '@/lib/site-config';
 import { getCanonicalProductSlug } from '@/utils/slugify';
-import { resolveVariantOptionFromQuery, VARIANT_QUERY_PARAM } from '@/utils/variantSelection';
+import { resolveVariantImageUrl, resolveVariantOptionFromQuery, VARIANT_QUERY_PARAM } from '@/utils/variantSelection';
 import { trackSelectItem } from '@/utils/analytics';
 
 const isColumnMissingError = (error: unknown): boolean => {
@@ -152,6 +152,22 @@ export default function ProductPageContent({
         window.addEventListener('popstate', handlePopState);
         return () => window.removeEventListener('popstate', handlePopState);
     }, [product]);
+
+    useEffect(() => {
+        if (!product || !selectedVariant) return;
+        const variants = product.variants as unknown as ProductVariant | null | undefined;
+        const mappedImage = resolveVariantImageUrl(variants, selectedVariant);
+        if (!mappedImage) return;
+
+        const mediaUrls = getProductMediaUrls(product);
+        const normalizedTarget = resolveOriginalUrl(mappedImage);
+        const matchedIndex = mediaUrls.findIndex(
+            (url) => url === mappedImage || resolveOriginalUrl(url) === normalizedTarget
+        );
+        if (matchedIndex >= 0) {
+            setCurrentImageIndex(matchedIndex);
+        }
+    }, [product, selectedVariant]);
 
     const fetchRelatedProducts = useCallback(async (currentProduct: Product) => {
         const buildRelatedQuery = (columns: string) => {

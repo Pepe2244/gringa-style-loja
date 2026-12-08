@@ -65,3 +65,204 @@ export function resolveVariantOptionFromQuery(
 
     return validOptions[0];
 }
+
+export interface VariantWithOptionalImages {
+    tipo?: string | null;
+    opcoes?: unknown[] | null;
+    imagens?: Record<string, string> | null;
+}
+
+const SIZE_ONLY_VARIANT_TYPES = new Set([
+    'tamanho',
+    'tamanhos',
+    'size',
+    'sizes',
+    'numeracao',
+    'numeração',
+]);
+
+const MODEL_AND_SIZE_SUFFIX_REGEX = /^(.+?)\s*-\s*(P|M|G|GG|XG|XGG|EXG)$/i;
+
+function normalizeVariantType(tipo?: string | null): string {
+    return typeof tipo === 'string' ? tipo.trim().toLowerCase() : '';
+}
+
+export function isSizeOnlyVariantType(tipo?: string | null): boolean {
+    return SIZE_ONLY_VARIANT_TYPES.has(normalizeVariantType(tipo));
+}
+
+export function isVisualVariantType(tipo?: string | null): boolean {
+    const normalized = normalizeVariantType(tipo);
+    return normalized.length > 0 && !SIZE_ONLY_VARIANT_TYPES.has(normalized);
+}
+
+export function isModelAndSizeVariantType(tipo?: string | null): boolean {
+    return normalizeVariantType(tipo) === 'modelo e tamanho';
+}
+
+export function extractVariantVisualKey(tipo: string | null | undefined, option: string): string {
+    const trimmed = option.trim();
+    if (!trimmed) return '';
+    if (isModelAndSizeVariantType(tipo)) {
+        const match = trimmed.match(MODEL_AND_SIZE_SUFFIX_REGEX);
+        if (match) {
+            return match[1].trim();
+        }
+    }
+    return trimmed;
+}
+
+export function getUniqueVisualVariantKeys(
+    variants?: Pick<VariantWithOptionalImages, 'tipo' | 'opcoes'> | null
+): string[] {
+    if (!variants || !isVisualVariantType(variants.tipo) || !Array.isArray(variants.opcoes)) {
+        return [];
+    }
+
+    const uniqueKeys: string[] = [];
+    const seen = new Set<string>();
+
+    for (const rawOption of variants.opcoes) {
+        if (typeof rawOption !== 'string') continue;
+        const visualKey = extractVariantVisualKey(variants.tipo, rawOption);
+        if (!visualKey) continue;
+        const dedupeKey = slugify(visualKey) || visualKey.toLowerCase();
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        uniqueKeys.push(visualKey);
+    }
+
+    return uniqueKeys;
+}
+
+function findMappedImageByCandidate(
+    imageMap: Record<string, string>,
+    candidate: string
+): string | null {
+    const trimmedCandidate = candidate.trim();
+    if (!trimmedCandidate) return null;
+
+    if (Object.prototype.hasOwnProperty.call(imageMap, trimmedCandidate)) {
+        const exact = imageMap[trimmedCandidate];
+        if (typeof exact === 'string' && exact.trim()) {
+            return exact.trim();
+        }
+    }
+
+    const lowerCandidate = trimmedCandidate.toLowerCase();
+    for (const [key, value] of Object.entries(imageMap)) {
+        if (key.trim().toLowerCase() === lowerCandidate && typeof value === 'string' && value.trim()) {
+            return value.trim();
+        }
+    }
+
+    const candidateSlug = slugify(trimmedCandidate);
+    if (candidateSlug) {
+        for (const [key, value] of Object.entries(imageMap)) {
+            if (slugify(key) === candidateSlug && typeof value === 'string' && value.trim()) {
+                return value.trim();
+            }
+        }
+    }
+
+    return null;
+}
+
+export function resolveVariantImageUrl(
+    variants: VariantWithOptionalImages | null | undefined,
+    selectedOption: string | null | undefined
+): string | null {
+    if (
+        !variants?.imagens ||
+        typeof variants.imagens !== 'object' ||
+        Array.isArray(variants.imagens) ||
+        typeof selectedOption !== 'string'
+    ) {
+        return null;
+    }
+
+    const trimmedOption = selectedOption.trim();
+    if (!trimmedOption) return null;
+
+    const visualKey = extractVariantVisualKey(variants.tipo, trimmedOption);
+    const candidates = visualKey && visualKey !== trimmedOption ? [trimmedOption, visualKey] : [trimmedOption];
+
+    for (const candidate of candidates) {
+        const found = findMappedImageByCandidate(variants.imagens, candidate);
+        if (found) {
+            return found;
+        }
+    }
+
+    return null;
+}
+
+export function sanitizeVariantImageMap(
+    variants: Pick<VariantWithOptionalImages, 'tipo' | 'opcoes'>,
+    rawImages?: Record<string, string> | null,
+    allowedUrls?: readonly string[]
+): Record<string, string> | undefined {
+    if (!rawImages || typeof rawImages !== 'object' || Array.isArray(rawImages)) {
+        return undefined;
+    }
+
+    const validVisualKeys = getUniqueVisualVariantKeys(variants);
+    const validRawOptions = Array.isArray(variants.opcoes)
+        ? variants.opcoes.filter((opt): opt is string => typeof opt === 'string' && opt.trim().length > 0).map((opt) => opt.trim())
+        : [];
+    const allowedUrlSet = allowedUrls ? new Set(allowedUrls.map((url) => url.trim()).filter(Boolean)) : null;
+
+    const findCanonicalKey = (rawKey: string): string | null => {
+        const trimmedKey = rawKey.trim();
+        if (!trimmedKey) return null;
+
+        const visualCandidate = extractVariantVisualKey(variants.tipo, trimmedKey);
+        const candidates =
+            visualCandidate && visualCandidate !== trimmedKey
+                ? [trimmedKey, visualCandidate]
+                : [trimmedKey];
+
+        for (const candidate of candidates) {
+            const lowerCandidate = candidate.toLowerCase();
+            const slugCandidate = slugify(candidate);
+            for (const visualKey of validVisualKeys) {
+                if (
+                    visualKey === candidate ||
+                    visualKey.toLowerCase() === lowerCandidate ||
+                    (slugCandidate && slugify(visualKey) === slugCandidate)
+                ) {
+                    return visualKey;
+                }
+            }
+        }
+
+        const lowerKey = trimmedKey.toLowerCase();
+        const slugKey = slugify(trimmedKey);
+        for (const opt of validRawOptions) {
+            if (
+                opt === trimmedKey ||
+                opt.toLowerCase() === lowerKey ||
+                (slugKey && slugify(opt) === slugKey)
+            ) {
+                return opt;
+            }
+        }
+
+        return null;
+    };
+
+    const sanitized: Record<string, string> = {};
+    for (const [rawKey, rawUrl] of Object.entries(rawImages)) {
+        if (typeof rawUrl !== 'string') continue;
+        const trimmedUrl = rawUrl.trim();
+        if (!trimmedUrl) continue;
+        if (allowedUrlSet && !allowedUrlSet.has(trimmedUrl)) continue;
+
+        const canonicalKey = findCanonicalKey(rawKey);
+        if (!canonicalKey) continue;
+
+        sanitized[canonicalKey] = trimmedUrl;
+    }
+
+    return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+}

@@ -470,7 +470,10 @@ test('Beta Gate — Merchant XML contract: default feed unchanged, pilot "14" an
             variants: {
                 tipo: 'Modelo e Tamanho',
                 opcoes: ['Magenta - P', 'Magenta - M', 'True Color - P', 'Luck Michigan - EXG'],
-            },
+                imagens: {
+                    Magenta: 'https://cdn.example.com/13-magenta.webp',
+                },
+            } as MerchantProductInput['variants'],
         },
         {
             id: 14,
@@ -722,4 +725,20 @@ test('Beta Gate — Merchant XML contract: default feed unchanged, pilot "14" an
         assert.equal(generalBlock, baselineBlock);
     }
     assert.equal(generalIds.includes('99-preto'), false);
+
+    // Cabo #32 usa variant_option Tema nas 8/4 variantes sem color/pattern parcial
+    const product32Items = generalItems.filter((item) => /<g:id>32-/.test(item));
+    assert.equal(product32Items.length, 4);
+    for (const item of product32Items) {
+        assert.match(item, /<g:variant_option>\s*<g:name>Tema<\/g:name>/);
+        assert.doesNotMatch(item, /<g:color>/);
+        assert.doesNotMatch(item, /<g:pattern>/);
+    }
+
+    // Camiseta #13 propaga a foto do modelo Magenta para todos os tamanhos desse modelo
+    for (const mappedId of ['13-magenta-p', '13-magenta-m']) {
+        const block = generalItems.find((item) => item.includes(`<g:id>${mappedId}</g:id>`));
+        assert.ok(block);
+        assert.match(block, /<g:image_link>https:\/\/cdn\.example\.com\/13-magenta\.webp<\/g:image_link>/);
+    }
 });

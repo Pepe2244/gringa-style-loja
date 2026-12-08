@@ -200,7 +200,42 @@ function optionalBoolean(value: unknown, name: string): boolean | null {
     return value;
 }
 
-function validateVariants(value: unknown): { tipo: string; opcoes: string[] } | null {
+const VARIANT_VIDEO_URL_REGEX = /\.(mp4|webm|mov|ogg|avi|mkv)($|\?)/i;
+
+function validateVariantImages(value: unknown): Record<string, string> | undefined {
+    if (value == null) return undefined;
+    if (typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('Mapa de imagens de variantes inválido.');
+    }
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (entries.length > 50) {
+        throw new Error('Mapa de imagens de variantes inválido.');
+    }
+
+    const sanitized: Record<string, string> = {};
+    for (const [rawKey, rawUrl] of entries) {
+        if (rawUrl == null || rawUrl === '') continue;
+        const key = text(rawKey, 'Opção de imagem da variante', 100);
+        if (typeof rawUrl !== 'string') {
+            throw new Error('URL de imagem da variante inválida.');
+        }
+        const url = rawUrl.trim();
+        if (!url) continue;
+        if (
+            url.length > 1000 ||
+            (!url.startsWith('http://') && !url.startsWith('https://') && !url.startsWith('/')) ||
+            VARIANT_VIDEO_URL_REGEX.test(url) ||
+            /^(?:data|blob|javascript):/i.test(url)
+        ) {
+            throw new Error('URL de imagem da variante inválida.');
+        }
+        sanitized[key] = url;
+    }
+
+    return Object.keys(sanitized).length > 0 ? sanitized : undefined;
+}
+
+function validateVariants(value: unknown): { tipo: string; opcoes: string[]; imagens?: Record<string, string> } | null {
     if (value == null) return null;
     if (typeof value !== 'object' || Array.isArray(value)) {
         throw new Error('Variantes inválidas.');
@@ -211,7 +246,8 @@ function validateVariants(value: unknown): { tipo: string; opcoes: string[] } | 
         throw new Error('Opções de variante inválidas.');
     }
     const opcoes = obj.opcoes.map((opt) => text(opt, 'Opção de variante', 80));
-    return { tipo, opcoes };
+    const imagens = validateVariantImages(obj.imagens);
+    return imagens ? { tipo, opcoes, imagens } : { tipo, opcoes };
 }
 
 function isMissingRelationOrColumnError(error: unknown): boolean {

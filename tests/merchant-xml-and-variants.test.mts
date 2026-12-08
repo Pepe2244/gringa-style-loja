@@ -19,7 +19,11 @@ import {
 } from '../lib/merchant-xml.ts';
 import {
     buildVariantProductUrl,
+    extractVariantVisualKey,
+    getUniqueVisualVariantKeys,
+    resolveVariantImageUrl,
     resolveVariantOptionFromQuery,
+    sanitizeVariantImageMap,
 } from '../utils/variantSelection.ts';
 
 const FIXED_NOW = Date.parse('2026-11-15T12:00:00Z');
@@ -469,7 +473,7 @@ test('explicitly maps ID 13 (Modelo e Tamanho) into 28 unique (pattern, size) of
     assert.ok(seenIds.has('13-luck-michigan-exg'));
 });
 
-test('explicitly maps ID 32 (Modelo / Tema) and ID 33 (Cor / Estampa) without inventing colors or nested parens', () => {
+test('maps ID 32 (Modelo / Tema) uniformly via variant_option Tema without partial color/pattern, and keeps pattern on ID 33', () => {
     const product32Options = [
         'Dragon Ball (Laranja)',
         'Coringa (Roxo)',
@@ -521,19 +525,34 @@ test('explicitly maps ID 32 (Modelo / Tema) and ID 33 (Cor / Estampa) without in
     assert.equal(feed.itemCount, 11);
     const blocks = [...feed.xml.matchAll(/<item>[\s\S]*?<\/item>/g)].map((m) => m[0]);
 
+    const expectedProduct32Themes: Array<[string, string]> = [
+        ['dragon-ball-laranja', 'Dragon Ball (Laranja)'],
+        ['coringa-roxo', 'Coringa (Roxo)'],
+        ['serpente-verde', 'Serpente (Verde)'],
+        ['one-piece-pirata', 'One Piece (Pirata)'],
+        ['portal-dimensional', 'Portal Dimensional'],
+        ['rick-and-morty-consumivel', 'Rick and Morty (Consumível)'],
+        ['pokebola', 'Pokébola'],
+        ['tubulacao-industrial-verde-azul', 'Tubulação Industrial (Verde/Azul)'],
+    ];
+
+    for (const [slug, expectedThemeValue] of expectedProduct32Themes) {
+        const b = blocks.find((item) => item.includes(`<g:id>32-${slug}</g:id>`));
+        assert.ok(b, `Expected 32-${slug}`);
+        assert.match(
+            b,
+            /<g:item_group_title>Cabo Personalizado para Tocha de Soldagem TIG Gringa Style<\/g:item_group_title>/
+        );
+        assert.match(b, /<g:variant_option>\s*<g:name>Tema<\/g:name>\s*<g:value>[^<]+<\/g:value>\s*<\/g:variant_option>/);
+        assert.ok(b.includes(`<g:value>${expectedThemeValue}</g:value>`), `Expected Tema=${expectedThemeValue}`);
+        assert.doesNotMatch(b, /<g:color>/);
+        assert.doesNotMatch(b, /<g:pattern>/);
+    }
+
     const block32Serpente = blocks.find((b) => b.includes('<g:id>32-serpente-verde</g:id>'));
     assert.ok(block32Serpente);
     assert.match(block32Serpente, /<g:title>Cabo Personalizado para Tocha de Soldagem TIG Gringa Style - Serpente \(Verde\)<\/g:title>/);
-    assert.match(block32Serpente, /<g:color>Verde<\/g:color>/);
-    assert.match(block32Serpente, /<g:pattern>Serpente<\/g:pattern>/);
     assert.equal(resolveVariantOptionFromQuery(product32Options, 'serpente-verde'), 'Serpente (Verde).');
-
-    for (const noColorSlug of ['one-piece-pirata', 'portal-dimensional', 'rick-and-morty-consumivel', 'pokebola']) {
-        const b = blocks.find((item) => item.includes(`<g:id>32-${noColorSlug}</g:id>`));
-        assert.ok(b, `Expected 32-${noColorSlug}`);
-        assert.doesNotMatch(b, /<g:color>/);
-        assert.match(b, /<g:pattern>/);
-    }
 
     for (const [slug, color, pattern] of [
         ['vermelha-mandala', 'Vermelha', 'Mandala'],
@@ -546,6 +565,91 @@ test('explicitly maps ID 32 (Modelo / Tema) and ID 33 (Cor / Estampa) without in
         assert.match(b, new RegExp(`<g:pattern>${pattern}<\\/g:pattern>`));
         assert.doesNotMatch(b, /\(\(/);
     }
+});
+
+test('visual variant photo helpers deduplicate model keys, resolve mapped URLs without gallery fallback, and sanitize removed URLs', () => {
+    assert.deepEqual(
+        getUniqueVisualVariantKeys({ tipo: 'Tamanho', opcoes: ['P', 'M', 'G'] }),
+        []
+    );
+    assert.equal(extractVariantVisualKey('Modelo e Tamanho', 'Luck Michigan - EXG'), 'Luck Michigan');
+
+    const modelOptions = [
+        'Magenta - P',
+        'Magenta - M',
+        'True Color - P',
+        'Ice Blue - P',
+        'Luck Michigan - EXG',
+    ];
+    assert.deepEqual(
+        getUniqueVisualVariantKeys({ tipo: 'Modelo e Tamanho', opcoes: modelOptions }),
+        ['Magenta', 'True Color', 'Ice Blue', 'Luck Michigan']
+    );
+
+    const mappedVariants = {
+        tipo: 'Modelo e Tamanho',
+        opcoes: modelOptions,
+        imagens: {
+            Magenta: 'https://cdn.example.com/magenta.webp',
+        },
+    };
+    assert.equal(resolveVariantImageUrl(mappedVariants, 'Magenta - P'), 'https://cdn.example.com/magenta.webp');
+    assert.equal(resolveVariantImageUrl(mappedVariants, 'Magenta - M'), 'https://cdn.example.com/magenta.webp');
+    assert.equal(resolveVariantImageUrl(mappedVariants, 'Ice Blue - P'), null);
+    assert.equal(resolveVariantImageUrl({ tipo: 'Cor', opcoes: ['Preto', 'Branco'] }, 'Preto'), null);
+
+    const sanitized = sanitizeVariantImageMap(
+        { tipo: 'Modelo e Tamanho', opcoes: modelOptions },
+        {
+            'Magenta - P': 'https://cdn.example.com/magenta.webp',
+            'Ice Blue': 'https://cdn.example.com/removed.webp',
+            Inexistente: 'https://cdn.example.com/magenta.webp',
+        },
+        ['https://cdn.example.com/magenta.webp']
+    );
+    assert.deepEqual(sanitized, { Magenta: 'https://cdn.example.com/magenta.webp' });
+});
+
+test('XML feed uses mapped variant image as g:image_link and keeps parent image for unmapped options', () => {
+    const heroImg = 'https://cdn.example.com/hero.webp';
+    const magentaImg = 'https://cdn.example.com/magenta.webp';
+    const galleryExtra = 'https://cdn.example.com/extra.webp';
+
+    const product13 = createBaseProduct({
+        id: 13,
+        nome: 'Camiseta Gringa Style & Oudopanda - Premium Edição Soldador',
+        slug: 'camiseta-gringa-style-oudopanda-premium-edicao-soldador',
+        preco: 85,
+        item_group_id: 'gs-13',
+        imagens: [heroImg, magentaImg, galleryExtra],
+        variants: {
+            tipo: 'Modelo e Tamanho',
+            opcoes: ['Magenta - P', 'Magenta - M', 'Ice Blue - P'],
+            imagens: {
+                Magenta: magentaImg,
+            },
+        } as MerchantProductInput['variants'],
+    });
+
+    const feed = buildGoogleMerchantFeedXml([product13], {
+        siteUrl: SITE_URL,
+        now: FIXED_NOW,
+        expandVariantProductIds: resolveMerchantExpandVariantProductIds('validated'),
+    });
+
+    const blocks = [...feed.xml.matchAll(/<item>[\s\S]*?<\/item>/g)].map((m) => m[0]);
+    for (const mappedId of ['13-magenta-p', '13-magenta-m']) {
+        const block = blocks.find((b) => b.includes(`<g:id>${mappedId}</g:id>`));
+        assert.ok(block, `Expected ${mappedId}`);
+        assert.match(block, /<g:image_link>https:\/\/cdn\.example\.com\/magenta\.webp<\/g:image_link>/);
+        assert.match(block, /<g:additional_image_link>https:\/\/cdn\.example\.com\/hero\.webp<\/g:additional_image_link>/);
+        assert.match(block, /<g:additional_image_link>https:\/\/cdn\.example\.com\/extra\.webp<\/g:additional_image_link>/);
+        assert.doesNotMatch(block, /<g:additional_image_link>https:\/\/cdn\.example\.com\/magenta\.webp<\/g:additional_image_link>/);
+    }
+
+    const unmappedBlock = blocks.find((b) => b.includes('<g:id>13-ice-blue-p</g:id>'));
+    assert.ok(unmappedBlock);
+    assert.match(unmappedBlock, /<g:image_link>https:\/\/cdn\.example\.com\/hero\.webp<\/g:image_link>/);
 });
 
 test('does not expand unvalidated products even with item_group_id and variants when mode is "validated"', () => {

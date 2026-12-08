@@ -320,6 +320,16 @@ async function main() {
             const size = extractTagValue(offer.xml, 'g:size');
             const color = extractTagValue(offer.xml, 'g:color');
             const pattern = extractTagValue(offer.xml, 'g:pattern');
+            const variantOptionMatch = offer.xml.match(
+                /<g:variant_option>\s*<g:name>([^<]+)<\/g:name>\s*<g:value>([^<]+)<\/g:value>\s*<\/g:variant_option>/
+            );
+            const variantOption = variantOptionMatch ? `${variantOptionMatch[1]}:${variantOptionMatch[2]}` : null;
+
+            if (productId === 32) {
+                assert.equal(color, null, `Cabo #32 (${expectedOfferId}) não deve emitir <g:color> parcial.`);
+                assert.equal(pattern, null, `Cabo #32 (${expectedOfferId}) não deve emitir <g:pattern>.`);
+                assert.ok(variantOption?.startsWith('Tema:'), `Cabo #32 (${expectedOfferId}) deve emitir variant_option Tema.`);
+            }
 
             assert.equal(itemGroupId, expectedGroupId);
             assert.equal(gtin, null, `Oferta expandida ${expectedOfferId} não deve emitir gtin do pai.`);
@@ -337,11 +347,11 @@ async function main() {
             );
             totalVerifiedLinks += 1;
 
-            if (!color) {
+            if (!color && !variantOption) {
                 offersWithoutColor += 1;
             }
 
-            const tuple = `${size ?? ''}|${color ?? ''}|${pattern ?? ''}`;
+            const tuple = `${size ?? ''}|${color ?? ''}|${pattern ?? ''}|${variantOption ?? ''}`;
             assert.equal(tuples.has(tuple), false, `Tupla duplicada no grupo ${productId}: ${tuple}`);
             tuples.add(tuple);
         });

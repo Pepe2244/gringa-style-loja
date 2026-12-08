@@ -1,8 +1,14 @@
-import { buildVariantProductUrl, buildVariantQuerySlug } from '../utils/variantSelection.ts';
+import {
+    buildVariantProductUrl,
+    buildVariantQuerySlug,
+    resolveVariantImageUrl,
+    type VariantWithOptionalImages,
+} from '../utils/variantSelection.ts';
 import type { ActiveCampaignForPricing } from './checkout-pricing.ts';
 import { siteConfig } from './site-config.ts';
 import {
     cleanMerchantText,
+    formatMerchantImageUrl,
     validateMerchantCatalog,
     validateMerchantProduct,
     type MerchantCatalogDiagnostic,
@@ -64,15 +70,22 @@ function renderSingleItemXml(
         itemId: string;
         itemTitle: string;
         link?: string;
+        imageLink?: string | null;
+        additionalImageLinks?: string[];
         color?: string | null;
         size?: string | null;
         pattern?: string | null;
+        itemGroupTitle?: string | null;
+        variantOptions?: ReadonlyArray<{ name: string; value: string }>;
         isExpandedVariant?: boolean;
     }
 ): string {
     const { resolved } = diagnostic;
     const itemTitle = overrides.itemTitle.slice(0, 150);
     const description = resolved.description.slice(0, 5000);
+    const itemImageLink = overrides.imageLink !== undefined ? overrides.imageLink : resolved.imageLink;
+    const itemAdditionalImageLinks =
+        overrides.additionalImageLinks !== undefined ? overrides.additionalImageLinks : resolved.additionalImageLinks;
 
     const lines: string[] = [
         '        <item>',
@@ -82,15 +95,18 @@ function renderSingleItemXml(
     if (resolved.itemGroupId) {
         lines.push(`            <g:item_group_id>${escapeXml(resolved.itemGroupId)}</g:item_group_id>`);
     }
+    if (overrides.itemGroupTitle) {
+        lines.push(`            <g:item_group_title>${escapeXml(overrides.itemGroupTitle.slice(0, 150))}</g:item_group_title>`);
+    }
 
     lines.push(
         `            <g:title>${escapeXml(itemTitle)}</g:title>`,
         `            <g:description>${escapeXml(description)}</g:description>`,
         `            <g:link>${escapeXml(overrides.link ?? resolved.link)}</g:link>`,
-        `            <g:image_link>${escapeXml(resolved.imageLink)}</g:image_link>`
+        `            <g:image_link>${escapeXml(itemImageLink)}</g:image_link>`
     );
 
-    for (const img of resolved.additionalImageLinks) {
+    for (const img of itemAdditionalImageLinks) {
         lines.push(`            <g:additional_image_link>${escapeXml(img)}</g:additional_image_link>`);
     }
 
@@ -211,6 +227,17 @@ function renderSingleItemXml(
         lines.push(`            <g:pattern>${escapeXml(itemPattern)}</g:pattern>`);
     }
 
+    if (overrides.variantOptions && overrides.variantOptions.length > 0) {
+        for (const vo of overrides.variantOptions) {
+            lines.push(
+                '            <g:variant_option>',
+                `                <g:name>${escapeXml(vo.name.slice(0, 250))}</g:name>`,
+                `                <g:value>${escapeXml(vo.value.slice(0, 250))}</g:value>`,
+                '            </g:variant_option>'
+            );
+        }
+    }
+
     resolved.customLabels.forEach((label, index) => {
         if (label) {
             lines.push(`            <g:custom_label_${index}>${escapeXml(label)}</g:custom_label_${index}>`);
@@ -245,21 +272,23 @@ export type VariantAttributeMappingStrategy =
 
 export interface ResolvedExpandedVariantAttributes {
     itemTitle: string;
+    itemGroupTitle: string | null;
     color: string | null;
     size: string | null;
     pattern: string | null;
+    variantOptions: Array<{ name: string; value: string }>;
     mappingStrategy: VariantAttributeMappingStrategy;
 }
 
-const PRODUCT_32_THEME_MAPPINGS: Record<string, { pattern: string; color: string | null }> = {
-    'dragon-ball-laranja': { pattern: 'Dragon Ball', color: 'Laranja' },
-    'coringa-roxo': { pattern: 'Coringa', color: 'Roxo' },
-    'serpente-verde': { pattern: 'Serpente', color: 'Verde' },
-    'one-piece-pirata': { pattern: 'One Piece (Pirata)', color: null },
-    'portal-dimensional': { pattern: 'Portal Dimensional', color: null },
-    'rick-and-morty-consumivel': { pattern: 'Rick and Morty (Consumível)', color: null },
-    pokebola: { pattern: 'Pokébola', color: null },
-    'tubulacao-industrial-verde-azul': { pattern: 'Tubulação Industrial', color: 'Verde/Azul' },
+const PRODUCT_32_THEME_VALUES: Record<string, string> = {
+    'dragon-ball-laranja': 'Dragon Ball (Laranja)',
+    'coringa-roxo': 'Coringa (Roxo)',
+    'serpente-verde': 'Serpente (Verde)',
+    'one-piece-pirata': 'One Piece (Pirata)',
+    'portal-dimensional': 'Portal Dimensional',
+    'rick-and-morty-consumivel': 'Rick and Morty (Consumível)',
+    pokebola: 'Pokébola',
+    'tubulacao-industrial-verde-azul': 'Tubulação Industrial (Verde/Azul)',
 };
 
 const PRODUCT_33_COLOR_PATTERN_MAPPINGS: Record<string, { color: string; pattern: string }> = {
@@ -269,8 +298,8 @@ const PRODUCT_33_COLOR_PATTERN_MAPPINGS: Record<string, { color: string; pattern
 };
 
 /**
- * Mapeia os atributos estruturados (`title`, `color`, `size`, `pattern`) de uma opção expandida
- * sem inventar dados ausentes no catálogo.
+ * Mapeia os atributos estruturados (`title`, `color`, `size`, `pattern`, `variant_option`)
+ * de uma opção expandida sem inventar dados ausentes no catálogo.
  */
 export function resolveExpandedVariantAttributes(
     diagnostic: MerchantProductDiagnostic,
@@ -285,9 +314,11 @@ export function resolveExpandedVariantAttributes(
     if (['tamanho', 'tamanhos', 'size', 'sizes', 'numeracao', 'numeração'].includes(variantType)) {
         return {
             itemTitle: resolved.title,
+            itemGroupTitle: null,
             color: resolved.color,
             size: option,
             pattern: resolved.pattern,
+            variantOptions: [],
             mappingStrategy: 'size',
         };
     }
@@ -295,9 +326,11 @@ export function resolveExpandedVariantAttributes(
     if (['cor', 'cores', 'color', 'colors'].includes(variantType)) {
         return {
             itemTitle: resolved.title,
+            itemGroupTitle: null,
             color: option,
             size: resolved.size,
             pattern: resolved.pattern,
+            variantOptions: [],
             mappingStrategy: 'color',
         };
     }
@@ -309,29 +342,35 @@ export function resolveExpandedVariantAttributes(
             const size = match[2].trim().toUpperCase();
             return {
                 itemTitle: appendVariantTitleSuffix(resolved.title, `${model} - ${size}`),
+                itemGroupTitle: null,
                 color: resolved.color,
                 size,
                 pattern: model,
+                variantOptions: [],
                 mappingStrategy: 'model_and_size',
             };
         }
 
         return {
             itemTitle: appendVariantTitleSuffix(resolved.title, cleanLabel),
+            itemGroupTitle: null,
             color: resolved.color,
             size: null,
             pattern: cleanLabel,
+            variantOptions: [],
             mappingStrategy: 'model_and_size',
         };
     }
 
     if (resolved.numericId === 32 || variantType === 'modelo / tema') {
-        const mappedTheme = PRODUCT_32_THEME_MAPPINGS[optionSlug];
+        const themeValue = PRODUCT_32_THEME_VALUES[optionSlug] ?? cleanLabel;
         return {
-            itemTitle: appendVariantTitleSuffix(resolved.title, cleanLabel),
-            color: mappedTheme ? mappedTheme.color : resolved.color,
+            itemTitle: appendVariantTitleSuffix(resolved.title, themeValue),
+            itemGroupTitle: resolved.title,
+            color: null,
             size: resolved.size,
-            pattern: mappedTheme ? mappedTheme.pattern : cleanLabel,
+            pattern: null,
+            variantOptions: [{ name: 'Tema', value: themeValue }],
             mappingStrategy: 'model_or_theme',
         };
     }
@@ -341,9 +380,11 @@ export function resolveExpandedVariantAttributes(
         if (mappedColorPattern) {
             return {
                 itemTitle: appendVariantTitleSuffix(resolved.title, cleanLabel),
+                itemGroupTitle: null,
                 color: mappedColorPattern.color,
                 size: resolved.size,
                 pattern: mappedColorPattern.pattern,
+                variantOptions: [],
                 mappingStrategy: 'color_and_pattern',
             };
         }
@@ -352,28 +393,70 @@ export function resolveExpandedVariantAttributes(
         if (parensMatch) {
             return {
                 itemTitle: appendVariantTitleSuffix(resolved.title, cleanLabel),
+                itemGroupTitle: null,
                 color: parensMatch[1].trim(),
                 size: resolved.size,
                 pattern: parensMatch[2].trim(),
+                variantOptions: [],
                 mappingStrategy: 'color_and_pattern',
             };
         }
 
         return {
             itemTitle: appendVariantTitleSuffix(resolved.title, cleanLabel),
+            itemGroupTitle: null,
             color: resolved.color,
             size: resolved.size,
             pattern: cleanLabel,
+            variantOptions: [],
             mappingStrategy: 'color_and_pattern',
         };
     }
 
     return {
         itemTitle: appendVariantTitleSuffix(resolved.title, cleanLabel),
+        itemGroupTitle: null,
         color: resolved.color,
         size: resolved.size,
         pattern: resolved.pattern,
+        variantOptions: [],
         mappingStrategy: 'fallback',
+    };
+}
+
+function buildVariantImageOverrides(
+    resolved: MerchantProductDiagnostic['resolved'],
+    product: MerchantProductInput,
+    option: string,
+    siteUrl: string
+): { imageLink?: string; additionalImageLinks?: string[] } {
+    const rawVariantImage = resolveVariantImageUrl(
+        product.variants as VariantWithOptionalImages | null | undefined,
+        option
+    );
+    if (!rawVariantImage) {
+        return {};
+    }
+
+    const formattedVariantImage = formatMerchantImageUrl(rawVariantImage, siteUrl);
+    if (!formattedVariantImage) {
+        return {};
+    }
+
+    const additionalImageLinks: string[] = [];
+    const seen = new Set<string>([formattedVariantImage]);
+
+    for (const candidate of [resolved.imageLink, ...resolved.additionalImageLinks]) {
+        if (candidate && !seen.has(candidate)) {
+            seen.add(candidate);
+            additionalImageLinks.push(candidate);
+            if (additionalImageLinks.length >= 10) break;
+        }
+    }
+
+    return {
+        imageLink: formattedVariantImage,
+        additionalImageLinks,
     };
 }
 
@@ -381,7 +464,8 @@ function buildItemsFromDiagnostic(
     diagnostic: MerchantProductDiagnostic,
     product: MerchantProductInput,
     expandVariants = false,
-    expandProductIds?: ReadonlySet<string> | null
+    expandProductIds?: ReadonlySet<string> | null,
+    siteUrl = siteConfig.appUrl
 ): { xml: string; count: number } | null {
     if (!diagnostic.eligibleForFeed) return null;
 
@@ -411,15 +495,19 @@ function buildItemsFromDiagnostic(
 
             const attrs = resolveExpandedVariantAttributes(diagnostic, product, option, optionSlug);
             const itemLink = buildVariantProductUrl(resolved.link, option, index);
+            const imageOverrides = buildVariantImageOverrides(resolved, product, option, siteUrl);
 
             renderedItems.push(
                 renderSingleItemXml(diagnostic, {
                     itemId,
                     itemTitle: attrs.itemTitle,
+                    itemGroupTitle: attrs.itemGroupTitle,
                     link: itemLink,
+                    ...imageOverrides,
                     color: attrs.color,
                     size: attrs.size,
                     pattern: attrs.pattern,
+                    variantOptions: attrs.variantOptions,
                     isExpandedVariant: true,
                 })
             );
@@ -447,8 +535,9 @@ export function buildGoogleMerchantItemXml(
     product: MerchantProductInput,
     options?: Omit<MerchantValidationOptions, 'duplicateId'> & { expandVariants?: boolean }
 ): string | null {
+    const siteUrl = (options?.siteUrl || siteConfig.appUrl).trim().replace(/\/+$/, '');
     const diagnostic = validateMerchantProduct(product, options);
-    const rendered = buildItemsFromDiagnostic(diagnostic, product, options?.expandVariants === true);
+    const rendered = buildItemsFromDiagnostic(diagnostic, product, options?.expandVariants === true, undefined, siteUrl);
     return rendered ? rendered.xml : null;
 }
 
@@ -496,7 +585,8 @@ export function buildGoogleMerchantFeedXml(
             itemDiagnostic,
             products[index],
             expandVariants,
-            expandProductIds
+            expandProductIds,
+            siteUrl
         );
         if (rendered) {
             itemChunks.push(rendered.xml);

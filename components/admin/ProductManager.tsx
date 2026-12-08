@@ -22,6 +22,12 @@ import { revalidateProductCache } from '@/app/actions/produtos';
 import { slugify, getCanonicalProductSlug } from '@/utils/slugify';
 import { isProntaEntrega, stripAvailabilityTags, applyProntaEntregaToTags } from '@/utils/productAvailability';
 import {
+    getUniqueVisualVariantKeys,
+    isModelAndSizeVariantType,
+    resolveVariantImageUrl,
+    sanitizeVariantImageMap,
+} from '@/utils/variantSelection';
+import {
     validateMerchantProduct,
     type MerchantProductInput,
     type ShippingPolicyRecord,
@@ -91,6 +97,8 @@ export default function ProductManager({
     const [prontaEntrega, setProntaEntrega] = useState(false);
     const [variantTipo, setVariantTipo] = useState('');
     const [variantOpcoes, setVariantOpcoes] = useState('');
+    const [variantImagens, setVariantImagens] = useState<Record<string, string>>({});
+    const [activeVariantPhotoKey, setActiveVariantPhotoKey] = useState<string | null>(null);
     const [merchantState, setMerchantState] = useState<MerchantFormState>(() =>
         productToMerchantFormState()
     );
@@ -185,6 +193,12 @@ export default function ProductManager({
             const variants = product.variants as unknown as ProductVariant | null;
             setVariantTipo(variants?.tipo || '');
             setVariantOpcoes(variants?.opcoes?.join(', ') || '');
+            setVariantImagens(
+                variants?.imagens && typeof variants.imagens === 'object' && !Array.isArray(variants.imagens)
+                    ? { ...variants.imagens }
+                    : {}
+            );
+            setActiveVariantPhotoKey(null);
             const medias = (Array.isArray(product.media_urls) && product.media_urls.length > 0)
                 ? product.media_urls
                 : (Array.isArray(product.imagens) ? product.imagens : []);
@@ -224,6 +238,8 @@ export default function ProductManager({
         setProntaEntrega(false);
         setVariantTipo('');
         setVariantOpcoes('');
+        setVariantImagens({});
+        setActiveVariantPhotoKey(null);
         setExistingMedia([]);
         setInicioPromocao('');
         setFimPromocao('');
@@ -246,16 +262,40 @@ export default function ProductManager({
         [categories, categoriaId]
     );
 
+    const parsedVariantOptions = useMemo(
+        () => variantOpcoes.split(',').map((s) => s.trim()).filter(Boolean),
+        [variantOpcoes]
+    );
+
+    const visualVariantKeys = useMemo(
+        () => getUniqueVisualVariantKeys({ tipo: variantTipo.trim(), opcoes: parsedVariantOptions }),
+        [variantTipo, parsedVariantOptions]
+    );
+
+    const existingImageOptions = useMemo(
+        () => existingMedia.filter((url) => !/\.(mp4|webm|mov|ogg|avi|mkv)($|\?)/i.test(url)),
+        [existingMedia]
+    );
+
     const draftMerchantProduct: MerchantProductInput = useMemo(() => {
         const merchantPayload = merchantFormStateToPayload(merchantState);
         const parsedPreco = parseFloat(preco.replace(',', '.'));
         const parsedPromo = precoPromocional.trim() ? parseFloat(precoPromocional.replace(',', '.')) : null;
         const parsedPix = precoPix.trim() ? parseFloat(precoPix.replace(',', '.')) : null;
         const trimmedTipo = variantTipo.trim();
-        const trimmedOpcoes = variantOpcoes.split(',').map((s) => s.trim()).filter(Boolean);
+        const trimmedOpcoes = parsedVariantOptions;
+        const sanitizedVariantImages = sanitizeVariantImageMap(
+            { tipo: trimmedTipo, opcoes: trimmedOpcoes },
+            variantImagens,
+            existingImageOptions
+        );
         const variants =
             trimmedTipo && trimmedOpcoes.length > 0
-                ? { tipo: trimmedTipo, opcoes: trimmedOpcoes }
+                ? {
+                      tipo: trimmedTipo,
+                      opcoes: trimmedOpcoes,
+                      ...(sanitizedVariantImages ? { imagens: sanitizedVariantImages } : {}),
+                  }
                 : null;
         const generatedSlug =
             editingProduct && editingProduct.nome === nome && editingProduct.slug
@@ -290,7 +330,9 @@ export default function ProductManager({
         precoPromocional,
         precoPix,
         variantTipo,
-        variantOpcoes,
+        parsedVariantOptions,
+        variantImagens,
+        existingImageOptions,
         editingProduct,
         nome,
         descricao,
@@ -350,10 +392,21 @@ export default function ProductManager({
 
     const removeExistingMedia = (urlToRemove: string) => {
         setExistingMedia(prev => prev.filter(url => url !== urlToRemove));
+        setVariantImagens(prev => {
+            const next: Record<string, string> = {};
+            for (const [k, v] of Object.entries(prev)) {
+                if (v !== urlToRemove) next[k] = v;
+            }
+            return next;
+        });
     };
 
     const clearAllExistingMedia = () => {
-        if (confirm('Remover todas as fotos atuais?')) setExistingMedia([]);
+        if (confirm('Remover todas as fotos atuais?')) {
+            setExistingMedia([]);
+            setVariantImagens({});
+            setActiveVariantPhotoKey(null);
+        }
     };
 
     const handleSave = async (e: React.FormEvent) => {
@@ -431,9 +484,15 @@ export default function ProductManager({
 
         const trimmedTipo = variantTipo.trim();
         const trimmedOpcoes = variantOpcoes.split(',').map(s => s.trim()).filter(Boolean);
+        const sanitizedVariantImages = sanitizeVariantImageMap(
+            { tipo: trimmedTipo, opcoes: trimmedOpcoes },
+            variantImagens,
+            finalMediaUrls
+        );
         const variants = (trimmedTipo && trimmedOpcoes.length > 0) ? {
             tipo: trimmedTipo,
-            opcoes: trimmedOpcoes
+            opcoes: trimmedOpcoes,
+            ...(sanitizedVariantImages ? { imagens: sanitizedVariantImages } : {}),
         } : null;
 
         const generatedSlug = editingProduct && editingProduct.nome === nome && editingProduct.slug
@@ -1057,6 +1116,134 @@ export default function ProductManager({
                                     <input type="text" value={variantTipo} onChange={e => setVariantTipo(e.target.value)} placeholder="Tipo (ex: Tamanho)" style={{ fontSize: '0.8rem' }} />
                                     <input type="text" value={variantOpcoes} onChange={e => setVariantOpcoes(e.target.value)} placeholder="Opções (P, M, G)" style={{ fontSize: '0.8rem' }} />
                                 </div>
+
+                                {visualVariantKeys.length > 1 && (
+                                    <div style={{ marginTop: '14px', paddingTop: '12px', borderTop: '1px solid #2b2b2b' }}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', gap: '8px', flexWrap: 'wrap' }}>
+                                            <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#e5e7eb' }}>
+                                                Fotos por Opção Visual (Loja + Google Merchant)
+                                            </span>
+                                            <span style={{ fontSize: '0.74rem', color: '#fbbf24', fontWeight: 600 }}>
+                                                {visualVariantKeys.filter((k) => Boolean(resolveVariantImageUrl({ tipo: variantTipo.trim(), opcoes: parsedVariantOptions, imagens: variantImagens }, k))).length}/{visualVariantKeys.length} vinculadas
+                                            </span>
+                                        </div>
+                                        {isModelAndSizeVariantType(variantTipo.trim()) && (
+                                            <p style={{ margin: '0 0 10px 0', fontSize: '0.74rem', color: '#9ca3af' }}>
+                                                Vincula 1 foto por modelo — aplicada automaticamente a todos os tamanhos desse modelo.
+                                            </p>
+                                        )}
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                            {visualVariantKeys.map((visualKey) => {
+                                                const linkedUrl = resolveVariantImageUrl(
+                                                    { tipo: variantTipo.trim(), opcoes: parsedVariantOptions, imagens: variantImagens },
+                                                    visualKey
+                                                );
+                                                const isPickerOpen = activeVariantPhotoKey === visualKey;
+                                                return (
+                                                    <div key={visualKey} style={{ background: '#121212', border: '1px solid #2a2a2a', borderRadius: '8px', padding: '8px 10px' }}>
+                                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                                                {linkedUrl ? (
+                                                                    <Image
+                                                                        src={getProxiedImageUrl(linkedUrl)}
+                                                                        alt={`Foto da opção ${visualKey}`}
+                                                                        width={36}
+                                                                        height={36}
+                                                                        unoptimized
+                                                                        style={{ width: '36px', height: '36px', objectFit: 'cover', borderRadius: '4px', border: '1px solid #4ade80' }}
+                                                                    />
+                                                                ) : (
+                                                                    <div style={{ width: '36px', height: '36px', borderRadius: '4px', border: '1px dashed #444', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.65rem', color: '#666' }}>
+                                                                        —
+                                                                    </div>
+                                                                )}
+                                                                <div>
+                                                                    <div style={{ fontSize: '0.82rem', fontWeight: 600, color: '#f3f4f6' }}>{visualKey}</div>
+                                                                    <div style={{ fontSize: '0.72rem', color: linkedUrl ? '#4ade80' : '#f59e0b' }}>
+                                                                        {linkedUrl ? 'Foto vinculada' : 'Sem foto vinculada'}
+                                                                    </div>
+                                                                </div>
+                                                            </div>
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => setActiveVariantPhotoKey(isPickerOpen ? null : visualKey)}
+                                                                    style={{ background: '#262626', border: '1px solid #404040', color: '#e5e7eb', padding: '5px 10px', borderRadius: '6px', fontSize: '0.74rem', cursor: 'pointer' }}
+                                                                >
+                                                                    {isPickerOpen ? 'Fechar' : linkedUrl ? 'Trocar foto' : 'Escolher foto'}
+                                                                </button>
+                                                                {linkedUrl && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            setVariantImagens((prev) => {
+                                                                                const next = { ...prev };
+                                                                                delete next[visualKey];
+                                                                                return next;
+                                                                            });
+                                                                        }}
+                                                                        style={{ background: 'transparent', border: '1px solid #522', color: '#f87171', padding: '5px 8px', borderRadius: '6px', fontSize: '0.74rem', cursor: 'pointer' }}
+                                                                    >
+                                                                        Limpar
+                                                                    </button>
+                                                                )}
+                                                            </div>
+                                                        </div>
+
+                                                        {isPickerOpen && (
+                                                            <div style={{ marginTop: '10px', paddingTop: '10px', borderTop: '1px solid #262626' }}>
+                                                                {existingImageOptions.length === 0 ? (
+                                                                    <div style={{ fontSize: '0.74rem', color: '#9ca3af' }}>
+                                                                        Adicione e salve fotos da galeria abaixo para poder vincular a esta opção.
+                                                                    </div>
+                                                                ) : (
+                                                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(0, 1fr))', gap: '6px' }}>
+                                                                        {existingImageOptions.map((imgUrl, idx) => {
+                                                                            const isSelected = linkedUrl === imgUrl;
+                                                                            return (
+                                                                                <button
+                                                                                    key={`${visualKey}-img-${idx}`}
+                                                                                    type="button"
+                                                                                    title={`Selecionar Foto #${idx + 1} para ${visualKey}`}
+                                                                                    onClick={() => {
+                                                                                        setVariantImagens((prev) => ({ ...prev, [visualKey]: imgUrl }));
+                                                                                        setActiveVariantPhotoKey(null);
+                                                                                    }}
+                                                                                    style={{
+                                                                                        position: 'relative',
+                                                                                        padding: 0,
+                                                                                        borderRadius: '6px',
+                                                                                        overflow: 'hidden',
+                                                                                        border: isSelected ? '2px solid #4ade80' : '1px solid #333',
+                                                                                        background: '#000',
+                                                                                        cursor: 'pointer',
+                                                                                        aspectRatio: '1/1',
+                                                                                    }}
+                                                                                >
+                                                                                    <Image
+                                                                                        src={getProxiedImageUrl(imgUrl)}
+                                                                                        alt={`Foto #${idx + 1}`}
+                                                                                        width={80}
+                                                                                        height={80}
+                                                                                        unoptimized
+                                                                                        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                                                                                    />
+                                                                                    <span style={{ position: 'absolute', bottom: '2px', left: '2px', background: 'rgba(0,0,0,0.75)', color: '#fff', fontSize: '0.62rem', padding: '1px 4px', borderRadius: '3px' }}>
+                                                                                        #{idx + 1}
+                                                                                    </span>
+                                                                                </button>
+                                                                            );
+                                                                        })}
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                )}
                             </div>
 
                             <div className="form-campo">

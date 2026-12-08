@@ -30,4 +30,5 @@ export interface CampaignProductDiscount {
 export interface ProductVariant {
     tipo: string;
     opcoes: string[];
+    imagens?: Record<string, string>;
 }
