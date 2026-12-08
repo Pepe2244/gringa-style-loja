@@ -13,6 +13,7 @@ import {
     buildGoogleMerchantFeedXml,
     buildGoogleMerchantItemXml,
     escapeXml,
+    resolveMerchantPilotExpandProductIds,
 } from '../lib/merchant-xml.ts';
 import {
     buildVariantProductUrl,
@@ -327,6 +328,14 @@ test('resolveVariantOptionFromQuery and buildVariantProductUrl match case-insens
         ),
         'https://gringastylebr.com.br/produto/camiseta-gringa-style-artist-series-estampas-exclusivas-autorais?variante=xgg'
     );
+});
+
+test('resolveMerchantPilotExpandProductIds enables [14] only when MERCHANT_EXPAND_VARIANT_IDS is exactly "14"', () => {
+    assert.deepEqual(resolveMerchantPilotExpandProductIds('14'), [14]);
+
+    for (const rawValue of [undefined, null, '', ' ', ' 14 ', '014', '6', '14,6', 'true']) {
+        assert.equal(resolveMerchantPilotExpandProductIds(rawValue), undefined);
+    }
 });
 
 test('merchant_image_url priority, video filtering and dead legacy Supabase URL rejection', () => {

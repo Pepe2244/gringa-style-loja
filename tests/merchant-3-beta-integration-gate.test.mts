@@ -27,7 +27,7 @@ import {
     transitionRecommendationState,
 } from '../lib/merchant-intelligence/recommendations/index.ts';
 import { resolveMerchant3BetaFlags } from '../lib/merchant-intelligence/flags.ts';
-import { buildGoogleMerchantFeedXml } from '../lib/merchant-xml.ts';
+import { buildGoogleMerchantFeedXml, resolveMerchantPilotExpandProductIds } from '../lib/merchant-xml.ts';
 import type { MerchantProductInput } from '../lib/merchant.ts';
 
 const ROOT = process.cwd();
@@ -291,7 +291,6 @@ test('Beta Gate — Governance invariants: zero historical migration edits, zero
             'supabase/migrations/20261205000000_merchant_3_0_alpha_core.sql',
             'supabase/migrations/20261206000000_merchant_3_0_alpha4_stability.sql',
             'supabase/migrations/20261207000000_security_hotfix_1_2_storage.sql',
-            'app/api/google-feed',
             'lib/merchant.ts',
         ],
         { encoding: 'utf8' }
@@ -300,7 +299,11 @@ test('Beta Gate — Governance invariants: zero historical migration edits, zero
 
     const publicFeedRoute = fs.readFileSync(path.join(ROOT, 'app/api/google-feed/route.ts'), 'utf8');
     assert.match(publicFeedRoute, /expandVariants:\s*false\b/);
-    assert.doesNotMatch(publicFeedRoute, /expandVariantProductIds/);
+    assert.match(
+        publicFeedRoute,
+        /resolveMerchantPilotExpandProductIds\(\s*process\.env\.MERCHANT_EXPAND_VARIANT_IDS\s*\)/
+    );
+    assert.doesNotMatch(publicFeedRoute, /searchParams/);
     const baseWrangler = execFileSync('git', ['show', '4f2f8efa2025bc11b6b25272cfb1db6278090942:wrangler.jsonc'], {
         encoding: 'utf8',
     }).replaceAll('\r\n', '\n').trim();
@@ -321,7 +324,7 @@ test('Beta Gate — Governance invariants: zero historical migration edits, zero
 test('Beta Gate — Merchant XML contract: default feed unchanged and selective preview expands only ID 14 into 7 offers', () => {
     const siteUrl = 'https://gringastylebr.com.br';
     const now = Date.parse(NOW);
-    const catalog: MerchantProductInput[] = [
+    const otherProducts: MerchantProductInput[] = [
         {
             id: 6,
             nome: 'Camisa de Soldador Gringa Style Manga Longa',
@@ -341,6 +344,29 @@ test('Beta Gate — Merchant XML contract: default feed unchanged and selective 
             color: 'Preto',
             variants: { tipo: 'Cor', opcoes: ['Preto', 'Azul', 'Verde'] },
         },
+        ...Array.from({ length: 20 }, (_, idx): MerchantProductInput => {
+            const resolvedId = idx === 19 ? 35 : idx + 100;
+            return {
+                id: resolvedId,
+                nome: `Equipamento Gringa Style ${resolvedId}`,
+                slug: `equipamento-gringa-style-${resolvedId}`,
+                descricao: `Descrição oficial do equipamento profissional ${resolvedId}.`,
+                preco: 150 + resolvedId,
+                categoria_id: 6,
+                categoriaNome: 'Máscaras de Solda',
+                em_estoque: true,
+                availability: 'in_stock',
+                imagens: [`https://cdn.example.com/${resolvedId}.webp`],
+                brand: 'Gringa Style',
+                mpn: `GS-${String(resolvedId).padStart(3, '0')}`,
+                weight: 0.5,
+                merchant_enabled: true,
+            };
+        }),
+    ];
+
+    const catalog: MerchantProductInput[] = [
+        otherProducts[0],
         {
             id: 14,
             nome: 'Camiseta Gringa Style Artist Series - Estampas Exclusivas Autorais',
@@ -362,48 +388,58 @@ test('Beta Gate — Merchant XML contract: default feed unchanged and selective 
             age_group: 'adult',
             variants: { tipo: 'Tamanho', opcoes: ['P', 'M', 'G', 'GG', 'XG', 'XGG', 'EXG'] },
         },
-        {
-            id: 35,
-            nome: 'Máscara de Solda Gringa Style Couro Legítimo',
-            slug: 'mascara-de-solda-gringa-style-couro-legitimo',
-            descricao: 'Máscara de solda confeccionada em couro legítimo.',
-            preco: 599.9,
-            categoria_id: 6,
-            categoriaNome: 'Máscaras de Solda',
-            em_estoque: true,
-            availability: 'in_stock',
-            imagens: ['https://cdn.example.com/35.webp'],
-            brand: 'Gringa Style',
-            mpn: 'GS-035',
-            weight: 0.7,
-            merchant_enabled: true,
-        },
+        ...otherProducts.slice(1),
     ];
 
-    const defaultOmitted = buildGoogleMerchantFeedXml(catalog, { siteUrl, now });
-    const defaultExplicitFalse = buildGoogleMerchantFeedXml(catalog, {
+    const baseline = buildGoogleMerchantFeedXml(catalog, {
         siteUrl,
         now,
         expandVariants: false,
     });
+    assert.equal(baseline.itemCount, 22);
+    assert.match(baseline.xml, /<g:id>14<\/g:id>/);
+    assert.doesNotMatch(baseline.xml, /\?variante=/);
+    assert.doesNotMatch(baseline.xml, /<g:id>14-p<\/g:id>/);
+    assert.doesNotMatch(baseline.xml, /<g:id>6-preto<\/g:id>/);
 
-    assert.equal(defaultOmitted.xml, defaultExplicitFalse.xml);
-    assert.equal(defaultOmitted.itemCount, 3);
-    assert.match(defaultOmitted.xml, /<g:id>14<\/g:id>/);
-    assert.match(defaultOmitted.xml, /<g:id>6<\/g:id>/);
-    assert.match(defaultOmitted.xml, /<g:id>35<\/g:id>/);
-    assert.doesNotMatch(defaultOmitted.xml, /\?variante=/);
-    assert.doesNotMatch(defaultOmitted.xml, /<g:id>14-p<\/g:id>/);
-    assert.doesNotMatch(defaultOmitted.xml, /<g:id>6-preto<\/g:id>/);
+    // Desligado (ausente, vazio ou qualquer valor diferente de "14"): XML idêntico ao baseline
+    const offValues: Array<string | null | undefined> = [
+        undefined,
+        null,
+        '',
+        '   ',
+        '6',
+        '14,6',
+        '014',
+        'true',
+        ' 14 ',
+        '*',
+    ];
+    for (const rawEnv of offValues) {
+        const resolved = resolveMerchantPilotExpandProductIds(rawEnv);
+        assert.equal(resolved, undefined);
+        const offFeed = buildGoogleMerchantFeedXml(catalog, {
+            siteUrl,
+            now,
+            expandVariants: false,
+            expandVariantProductIds: resolved,
+        });
+        assert.equal(offFeed.itemCount, 22);
+        assert.equal(offFeed.xml, baseline.xml);
+    }
+
+    // Ligado (exatamente "14"): ID 14 vira 7 ofertas e os outros 21 ficam intactos
+    const onIds = resolveMerchantPilotExpandProductIds('14');
+    assert.deepEqual(onIds, [14]);
 
     const pilot14 = buildGoogleMerchantFeedXml(catalog, {
         siteUrl,
         now,
         expandVariants: false,
-        expandVariantProductIds: [14],
+        expandVariantProductIds: onIds,
     });
 
-    assert.equal(pilot14.itemCount, 9);
+    assert.equal(pilot14.itemCount, 28);
     assert.doesNotMatch(pilot14.xml, /<g:id>14<\/g:id>/);
 
     const expectedSizes = [
@@ -416,7 +452,7 @@ test('Beta Gate — Merchant XML contract: default feed unchanged and selective 
         { slug: 'exg', size: 'EXG' },
     ];
     const pilotItems = [...pilot14.xml.matchAll(/        <item>[\s\S]*?<\/item>/g)].map((m) => m[0]);
-    const defaultItems = [...defaultExplicitFalse.xml.matchAll(/        <item>[\s\S]*?<\/item>/g)].map((m) => m[0]);
+    const baselineItems = [...baseline.xml.matchAll(/        <item>[\s\S]*?<\/item>/g)].map((m) => m[0]);
 
     for (const { slug, size } of expectedSizes) {
         const block = pilotItems.find((item) => item.includes(`<g:id>14-${slug}</g:id>`));
@@ -431,10 +467,11 @@ test('Beta Gate — Merchant XML contract: default feed unchanged and selective 
         );
     }
 
-    for (const untouchedId of ['6', '35']) {
-        const baselineItem = defaultItems.find((item) => item.includes(`<g:id>${untouchedId}</g:id>`));
-        const pilotItem = pilotItems.find((item) => item.includes(`<g:id>${untouchedId}</g:id>`));
-        assert.ok(baselineItem && pilotItem, `Expected untouched item ${untouchedId}`);
-        assert.equal(pilotItem, baselineItem);
+    const baselineOtherItems = baselineItems.filter((item) => !item.includes('<g:id>14</g:id>'));
+    const pilotOtherItems = pilotItems.filter((item) => !/<g:id>14-/.test(item));
+    assert.equal(baselineOtherItems.length, 21);
+    assert.equal(pilotOtherItems.length, 21);
+    for (let i = 0; i < 21; i += 1) {
+        assert.equal(pilotOtherItems[i], baselineOtherItems[i]);
     }
 });

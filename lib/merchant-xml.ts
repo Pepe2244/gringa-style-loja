@@ -376,3 +376,18 @@ ${itemsXml}
         itemCount,
     };
 }
+
+export const MERCHANT_EXPAND_VARIANT_IDS_ENV = 'MERCHANT_EXPAND_VARIANT_IDS';
+export const MERCHANT_PILOT_VARIANT_PRODUCT_ID = 14 as const;
+
+/**
+ * Habilita a expansão seletiva do piloto apenas quando MERCHANT_EXPAND_VARIANT_IDS
+ * for exatamente "14". Ausente, vazia ou qualquer outro valor mantém o feed padrão intacto.
+ */
+export function resolveMerchantPilotExpandProductIds(
+    rawValue?: string | null
+): readonly [14] | undefined {
+    return rawValue === String(MERCHANT_PILOT_VARIANT_PRODUCT_ID)
+        ? [MERCHANT_PILOT_VARIANT_PRODUCT_ID]
+        : undefined;
+}
