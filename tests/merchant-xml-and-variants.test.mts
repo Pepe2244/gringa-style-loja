@@ -13,6 +13,8 @@ import {
     buildGoogleMerchantFeedXml,
     buildGoogleMerchantItemXml,
     escapeXml,
+    MERCHANT_VALIDATED_VARIANT_PRODUCT_IDS,
+    resolveMerchantExpandVariantProductIds,
     resolveMerchantPilotExpandProductIds,
 } from '../lib/merchant-xml.ts';
 import {
@@ -336,6 +338,232 @@ test('resolveMerchantPilotExpandProductIds enables [14] only when MERCHANT_EXPAN
     for (const rawValue of [undefined, null, '', ' ', ' 14 ', '014', '6', '14,6', 'true']) {
         assert.equal(resolveMerchantPilotExpandProductIds(rawValue), undefined);
     }
+});
+
+test('resolveMerchantExpandVariantProductIds supports pilot "14", general "validated" and rejects any other value', () => {
+    assert.deepEqual(resolveMerchantExpandVariantProductIds('14'), [14]);
+    assert.deepEqual(resolveMerchantExpandVariantProductIds('validated'), [
+        6, 8, 12, 13, 14, 22, 24, 31, 32, 33,
+    ]);
+    assert.deepEqual(resolveMerchantExpandVariantProductIds('validated'), [...MERCHANT_VALIDATED_VARIANT_PRODUCT_IDS]);
+
+    for (const rawValue of [
+        undefined,
+        null,
+        '',
+        ' ',
+        ' 14 ',
+        ' validated ',
+        'true',
+        'all',
+        '*',
+        '6',
+        '14,22,24',
+        '15',
+        '19',
+        '014',
+    ]) {
+        assert.equal(resolveMerchantExpandVariantProductIds(rawValue), undefined);
+    }
+});
+
+test('expands color variants including plural tipo="cores" (ID 12) and preserves parent pattern', () => {
+    const cap12 = createBaseProduct({
+        id: 12,
+        nome: 'Boné Snapback Gringa Style - Bordado 3D em Alto Relevo',
+        slug: 'bone-snapback-gringa-style-bordado-3d-em-alto-relevo',
+        merchant_title: 'Boné Snapback Gringa Style em Sarja com Bordado 3D',
+        preco: 100,
+        item_group_id: 'gs-12',
+        color: 'colorido',
+        size: 'P, M, G',
+        pattern: 'Bordado 3D',
+        gender: 'unisex',
+        age_group: 'adult',
+        variants: { tipo: 'cores', opcoes: ['Preto', 'Branco', 'Cinza', 'Azul'] },
+    });
+
+    const feed = buildGoogleMerchantFeedXml([cap12], {
+        siteUrl: SITE_URL,
+        now: FIXED_NOW,
+        expandVariantProductIds: resolveMerchantExpandVariantProductIds('validated'),
+    });
+
+    assert.equal(feed.itemCount, 4);
+    assert.doesNotMatch(feed.xml, /<g:id>12<\/g:id>/);
+
+    for (const [slug, color] of [
+        ['preto', 'Preto'],
+        ['branco', 'Branco'],
+        ['cinza', 'Cinza'],
+        ['azul', 'Azul'],
+    ]) {
+        const block = feed.xml.match(new RegExp(`<item>[\\s\\S]*?<g:id>12-${slug}<\\/g:id>[\\s\\S]*?<\\/item>`))?.[0];
+        assert.ok(block, `Expected 12-${slug}`);
+        assert.match(block, /<g:item_group_id>gs-12<\/g:item_group_id>/);
+        assert.match(block, new RegExp(`<g:color>${color}<\\/g:color>`));
+        assert.match(block, /<g:pattern>Bordado 3D<\/g:pattern>/);
+        assert.match(block, /<g:size>P, M, G<\/g:size>/);
+        assert.match(
+            block,
+            new RegExp(`<g:link>https://gringastylebr\\.com\\.br/produto/bone-snapback-gringa-style-bordado-3d-em-alto-relevo\\?variante=${slug}<\\/g:link>`)
+        );
+    }
+});
+
+test('explicitly maps ID 13 (Modelo e Tamanho) into 28 unique (pattern, size) offers without keeping "P, M G"', () => {
+    const models = ['Magenta', 'True Color', 'Ice Blue', 'Luck Michigan'];
+    const sizes = ['P', 'M', 'G', 'GG', 'XG', 'XGG', 'EXG'];
+    const options = models.flatMap((m) => sizes.map((s) => `${m} - ${s}`));
+
+    const product13 = createBaseProduct({
+        id: 13,
+        nome: 'Camiseta Gringa Style & Oudopanda - Premium Edição Soldador',
+        slug: 'camiseta-gringa-style-oudopanda-premium-edicao-soldador',
+        merchant_title: 'Camiseta Gringa Style & Oudopanda em Algodão Penteado',
+        preco: 85,
+        item_group_id: 'gs-13',
+        color: 'colorido',
+        size: 'P, M G',
+        pattern: 'oudopanda',
+        gender: 'unisex',
+        age_group: 'adult',
+        variants: { tipo: 'Modelo e Tamanho', opcoes: options },
+    });
+
+    const feed = buildGoogleMerchantFeedXml([product13], {
+        siteUrl: SITE_URL,
+        now: FIXED_NOW,
+        expandVariantProductIds: resolveMerchantExpandVariantProductIds('validated'),
+    });
+
+    assert.equal(feed.itemCount, 28);
+    assert.doesNotMatch(feed.xml, /<g:id>13<\/g:id>/);
+    assert.doesNotMatch(feed.xml, /<g:size>P, M G<\/g:size>/);
+
+    const blocks = [...feed.xml.matchAll(/<item>[\s\S]*?<\/item>/g)].map((m) => m[0]);
+    const seenIds = new Set<string>();
+    const seenTuples = new Set<string>();
+
+    for (const block of blocks) {
+        const id = block.match(/<g:id>([^<]+)<\/g:id>/)?.[1] ?? '';
+        const pattern = block.match(/<g:pattern>([^<]+)<\/g:pattern>/)?.[1] ?? '';
+        const size = block.match(/<g:size>([^<]+)<\/g:size>/)?.[1] ?? '';
+        const link = block.match(/<g:link>([^<]+)<\/g:link>/)?.[1] ?? '';
+        const querySlug = new URL(link).searchParams.get('variante');
+
+        assert.ok(id.startsWith('13-'));
+        assert.equal(seenIds.has(id), false);
+        seenIds.add(id);
+
+        assert.ok(models.includes(pattern), `Unexpected pattern: ${pattern}`);
+        assert.ok(sizes.includes(size), `Unexpected size: ${size}`);
+        const tuple = `${pattern}|${size}`;
+        assert.equal(seenTuples.has(tuple), false);
+        seenTuples.add(tuple);
+
+        assert.equal(resolveVariantOptionFromQuery(options, querySlug), `${pattern} - ${size}`);
+    }
+
+    assert.ok(seenIds.has('13-magenta-p'));
+    assert.ok(seenIds.has('13-luck-michigan-exg'));
+});
+
+test('explicitly maps ID 32 (Modelo / Tema) and ID 33 (Cor / Estampa) without inventing colors or nested parens', () => {
+    const product32Options = [
+        'Dragon Ball (Laranja)',
+        'Coringa (Roxo)',
+        'Serpente (Verde).',
+        'One Piece (Pirata)',
+        'Portal Dimensional',
+        'Rick and Morty (Consumível)',
+        'Pokébola',
+        'Tubulação Industrial (Verde/Azul)',
+    ];
+    const product32 = createBaseProduct({
+        id: 32,
+        nome: 'Cabo de Tocha TIG Personalizado - Alta Resistência & Ergonomia',
+        slug: 'cabo-de-tocha-tig-personalizado-alta-resistencia-ergonomia',
+        merchant_title: 'Cabo Personalizado para Tocha de Soldagem TIG Gringa Style',
+        preco: 120,
+        item_group_id: 'gs-32',
+        color: null,
+        size: null,
+        pattern: null,
+        variants: { tipo: 'Modelo / Tema', opcoes: product32Options },
+    });
+
+    const product33Options = [
+        'Vermelha (Mandala)',
+        'Azul (Abstrato)',
+        'Preta (Caveiras Mexicanas)',
+    ];
+    const product33 = createBaseProduct({
+        id: 33,
+        nome: 'Máscara de Caldeira Gringa Style - Especial para Parede de Caldeiraria',
+        slug: 'mascara-de-caldeira-gringa-style-especial-para-parede-de-caldeiraria',
+        merchant_title: 'Máscara de Solda Compacta Gringa Style para Caldeiraria',
+        preco: 500,
+        preco_promocional: 450,
+        item_group_id: 'gs-33',
+        color: null,
+        size: null,
+        pattern: null,
+        variants: { tipo: 'Cor / Estampa', opcoes: product33Options },
+    });
+
+    const feed = buildGoogleMerchantFeedXml([product32, product33], {
+        siteUrl: SITE_URL,
+        now: FIXED_NOW,
+        expandVariantProductIds: resolveMerchantExpandVariantProductIds('validated'),
+    });
+
+    assert.equal(feed.itemCount, 11);
+    const blocks = [...feed.xml.matchAll(/<item>[\s\S]*?<\/item>/g)].map((m) => m[0]);
+
+    const block32Serpente = blocks.find((b) => b.includes('<g:id>32-serpente-verde</g:id>'));
+    assert.ok(block32Serpente);
+    assert.match(block32Serpente, /<g:title>Cabo Personalizado para Tocha de Soldagem TIG Gringa Style - Serpente \(Verde\)<\/g:title>/);
+    assert.match(block32Serpente, /<g:color>Verde<\/g:color>/);
+    assert.match(block32Serpente, /<g:pattern>Serpente<\/g:pattern>/);
+    assert.equal(resolveVariantOptionFromQuery(product32Options, 'serpente-verde'), 'Serpente (Verde).');
+
+    for (const noColorSlug of ['one-piece-pirata', 'portal-dimensional', 'rick-and-morty-consumivel', 'pokebola']) {
+        const b = blocks.find((item) => item.includes(`<g:id>32-${noColorSlug}</g:id>`));
+        assert.ok(b, `Expected 32-${noColorSlug}`);
+        assert.doesNotMatch(b, /<g:color>/);
+        assert.match(b, /<g:pattern>/);
+    }
+
+    for (const [slug, color, pattern] of [
+        ['vermelha-mandala', 'Vermelha', 'Mandala'],
+        ['azul-abstrato', 'Azul', 'Abstrato'],
+        ['preta-caveiras-mexicanas', 'Preta', 'Caveiras Mexicanas'],
+    ]) {
+        const b = blocks.find((item) => item.includes(`<g:id>33-${slug}</g:id>`));
+        assert.ok(b, `Expected 33-${slug}`);
+        assert.match(b, new RegExp(`<g:color>${color}<\\/g:color>`));
+        assert.match(b, new RegExp(`<g:pattern>${pattern}<\\/g:pattern>`));
+        assert.doesNotMatch(b, /\(\(/);
+    }
+});
+
+test('does not expand unvalidated products even with item_group_id and variants when mode is "validated"', () => {
+    const unvalidated = createBaseProduct({
+        id: 99,
+        item_group_id: 'gs-99',
+        variants: { tipo: 'Cor', opcoes: ['Preto', 'Branco'] },
+    });
+
+    const feed = buildGoogleMerchantFeedXml([unvalidated], {
+        siteUrl: SITE_URL,
+        now: FIXED_NOW,
+        expandVariantProductIds: resolveMerchantExpandVariantProductIds('validated'),
+    });
+
+    assert.equal(feed.itemCount, 1);
+    assert.match(feed.xml, /<g:id>99<\/g:id>/);
+    assert.doesNotMatch(feed.xml, /<g:id>99-preto<\/g:id>/);
 });
 
 test('merchant_image_url priority, video filtering and dead legacy Supabase URL rejection', () => {

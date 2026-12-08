@@ -40,8 +40,13 @@ export function escapeXml(unsafe?: string | null): string {
         });
 }
 
-function appendVariantTitle(baseTitle: string, option: string): string {
-    const suffix = ` (${option})`;
+function cleanVariantOptionDisplayLabel(option: string): string {
+    return option.replace(/\.+$/, '').trim() || option.trim();
+}
+
+function appendVariantTitleSuffix(baseTitle: string, optionLabel: string): string {
+    const cleanLabel = cleanVariantOptionDisplayLabel(optionLabel);
+    const suffix = cleanLabel.includes('(') || cleanLabel.includes(')') ? ` - ${cleanLabel}` : ` (${cleanLabel})`;
     const maxLen = 150;
     if (baseTitle.length + suffix.length <= maxLen) {
         return `${baseTitle}${suffix}`;
@@ -61,6 +66,7 @@ function renderSingleItemXml(
         link?: string;
         color?: string | null;
         size?: string | null;
+        pattern?: string | null;
         isExpandedVariant?: boolean;
     }
 ): string {
@@ -182,8 +188,9 @@ function renderSingleItemXml(
         lines.push('            </g:shipping>');
     }
 
-    const itemColor = overrides.color ?? resolved.color;
-    const itemSize = overrides.size ?? resolved.size;
+    const itemColor = overrides.color !== undefined ? overrides.color : resolved.color;
+    const itemSize = overrides.size !== undefined ? overrides.size : resolved.size;
+    const itemPattern = overrides.pattern !== undefined ? overrides.pattern : resolved.pattern;
 
     if (itemColor) {
         lines.push(`            <g:color>${escapeXml(itemColor)}</g:color>`);
@@ -200,8 +207,8 @@ function renderSingleItemXml(
     if (resolved.material) {
         lines.push(`            <g:material>${escapeXml(resolved.material)}</g:material>`);
     }
-    if (resolved.pattern) {
-        lines.push(`            <g:pattern>${escapeXml(resolved.pattern)}</g:pattern>`);
+    if (itemPattern) {
+        lines.push(`            <g:pattern>${escapeXml(itemPattern)}</g:pattern>`);
     }
 
     resolved.customLabels.forEach((label, index) => {
@@ -228,6 +235,148 @@ function normalizeExpandedProductIdSet(
     return normalized.size > 0 ? normalized : null;
 }
 
+export type VariantAttributeMappingStrategy =
+    | 'size'
+    | 'color'
+    | 'model_and_size'
+    | 'model_or_theme'
+    | 'color_and_pattern'
+    | 'fallback';
+
+export interface ResolvedExpandedVariantAttributes {
+    itemTitle: string;
+    color: string | null;
+    size: string | null;
+    pattern: string | null;
+    mappingStrategy: VariantAttributeMappingStrategy;
+}
+
+const PRODUCT_32_THEME_MAPPINGS: Record<string, { pattern: string; color: string | null }> = {
+    'dragon-ball-laranja': { pattern: 'Dragon Ball', color: 'Laranja' },
+    'coringa-roxo': { pattern: 'Coringa', color: 'Roxo' },
+    'serpente-verde': { pattern: 'Serpente', color: 'Verde' },
+    'one-piece-pirata': { pattern: 'One Piece (Pirata)', color: null },
+    'portal-dimensional': { pattern: 'Portal Dimensional', color: null },
+    'rick-and-morty-consumivel': { pattern: 'Rick and Morty (Consumível)', color: null },
+    pokebola: { pattern: 'Pokébola', color: null },
+    'tubulacao-industrial-verde-azul': { pattern: 'Tubulação Industrial', color: 'Verde/Azul' },
+};
+
+const PRODUCT_33_COLOR_PATTERN_MAPPINGS: Record<string, { color: string; pattern: string }> = {
+    'vermelha-mandala': { color: 'Vermelha', pattern: 'Mandala' },
+    'azul-abstrato': { color: 'Azul', pattern: 'Abstrato' },
+    'preta-caveiras-mexicanas': { color: 'Preta', pattern: 'Caveiras Mexicanas' },
+};
+
+/**
+ * Mapeia os atributos estruturados (`title`, `color`, `size`, `pattern`) de uma opção expandida
+ * sem inventar dados ausentes no catálogo.
+ */
+export function resolveExpandedVariantAttributes(
+    diagnostic: MerchantProductDiagnostic,
+    product: Pick<MerchantProductInput, 'variants'>,
+    option: string,
+    optionSlug: string
+): ResolvedExpandedVariantAttributes {
+    const { resolved } = diagnostic;
+    const variantType = cleanMerchantText(product.variants?.tipo).toLowerCase();
+    const cleanLabel = cleanVariantOptionDisplayLabel(option);
+
+    if (['tamanho', 'tamanhos', 'size', 'sizes', 'numeracao', 'numeração'].includes(variantType)) {
+        return {
+            itemTitle: resolved.title,
+            color: resolved.color,
+            size: option,
+            pattern: resolved.pattern,
+            mappingStrategy: 'size',
+        };
+    }
+
+    if (['cor', 'cores', 'color', 'colors'].includes(variantType)) {
+        return {
+            itemTitle: resolved.title,
+            color: option,
+            size: resolved.size,
+            pattern: resolved.pattern,
+            mappingStrategy: 'color',
+        };
+    }
+
+    if (resolved.numericId === 13 || variantType === 'modelo e tamanho') {
+        const match = cleanLabel.match(/^(.+?)\s*-\s*(P|M|G|GG|XG|XGG|EXG)$/i);
+        if (match) {
+            const model = match[1].trim();
+            const size = match[2].trim().toUpperCase();
+            return {
+                itemTitle: appendVariantTitleSuffix(resolved.title, `${model} - ${size}`),
+                color: resolved.color,
+                size,
+                pattern: model,
+                mappingStrategy: 'model_and_size',
+            };
+        }
+
+        return {
+            itemTitle: appendVariantTitleSuffix(resolved.title, cleanLabel),
+            color: resolved.color,
+            size: null,
+            pattern: cleanLabel,
+            mappingStrategy: 'model_and_size',
+        };
+    }
+
+    if (resolved.numericId === 32 || variantType === 'modelo / tema') {
+        const mappedTheme = PRODUCT_32_THEME_MAPPINGS[optionSlug];
+        return {
+            itemTitle: appendVariantTitleSuffix(resolved.title, cleanLabel),
+            color: mappedTheme ? mappedTheme.color : resolved.color,
+            size: resolved.size,
+            pattern: mappedTheme ? mappedTheme.pattern : cleanLabel,
+            mappingStrategy: 'model_or_theme',
+        };
+    }
+
+    if (resolved.numericId === 33 || variantType === 'cor / estampa') {
+        const mappedColorPattern = PRODUCT_33_COLOR_PATTERN_MAPPINGS[optionSlug];
+        if (mappedColorPattern) {
+            return {
+                itemTitle: appendVariantTitleSuffix(resolved.title, cleanLabel),
+                color: mappedColorPattern.color,
+                size: resolved.size,
+                pattern: mappedColorPattern.pattern,
+                mappingStrategy: 'color_and_pattern',
+            };
+        }
+
+        const parensMatch = cleanLabel.match(/^([^()]+?)\s*\(([^()]+?)\)$/);
+        if (parensMatch) {
+            return {
+                itemTitle: appendVariantTitleSuffix(resolved.title, cleanLabel),
+                color: parensMatch[1].trim(),
+                size: resolved.size,
+                pattern: parensMatch[2].trim(),
+                mappingStrategy: 'color_and_pattern',
+            };
+        }
+
+        return {
+            itemTitle: appendVariantTitleSuffix(resolved.title, cleanLabel),
+            color: resolved.color,
+            size: resolved.size,
+            pattern: cleanLabel,
+            mappingStrategy: 'color_and_pattern',
+        };
+    }
+
+    return {
+        itemTitle: appendVariantTitleSuffix(resolved.title, cleanLabel),
+        color: resolved.color,
+        size: resolved.size,
+        pattern: resolved.pattern,
+        mappingStrategy: 'fallback',
+    };
+}
+
 function buildItemsFromDiagnostic(
     diagnostic: MerchantProductDiagnostic,
     product: MerchantProductInput,
@@ -249,10 +398,6 @@ function buildItemsFromDiagnostic(
         );
 
     if (shouldExpandForProduct && resolved.itemGroupId && rawOptions.length > 1) {
-        const variantType = cleanMerchantText(product.variants?.tipo).toLowerCase();
-        const isSizeType = ['tamanho', 'size', 'numeracao', 'numeração'].includes(variantType);
-        const isColorType = ['cor', 'color'].includes(variantType);
-
         const seenIds = new Set<string>();
         const renderedItems: string[] = [];
 
@@ -264,17 +409,17 @@ function buildItemsFromDiagnostic(
             }
             seenIds.add(itemId);
 
-            const itemTitle =
-                !isSizeType && !isColorType ? appendVariantTitle(resolved.title, option) : resolved.title;
+            const attrs = resolveExpandedVariantAttributes(diagnostic, product, option, optionSlug);
             const itemLink = buildVariantProductUrl(resolved.link, option, index);
 
             renderedItems.push(
                 renderSingleItemXml(diagnostic, {
                     itemId,
-                    itemTitle,
+                    itemTitle: attrs.itemTitle,
                     link: itemLink,
-                    color: isColorType ? option : resolved.color,
-                    size: isSizeType ? option : resolved.size,
+                    color: attrs.color,
+                    size: attrs.size,
+                    pattern: attrs.pattern,
                     isExpandedVariant: true,
                 })
             );
@@ -379,6 +524,8 @@ ${itemsXml}
 
 export const MERCHANT_EXPAND_VARIANT_IDS_ENV = 'MERCHANT_EXPAND_VARIANT_IDS';
 export const MERCHANT_PILOT_VARIANT_PRODUCT_ID = 14 as const;
+export const MERCHANT_GENERAL_EXPAND_MODE = 'validated' as const;
+export const MERCHANT_VALIDATED_VARIANT_PRODUCT_IDS = [6, 8, 12, 13, 14, 22, 24, 31, 32, 33] as const;
 
 /**
  * Habilita a expansão seletiva do piloto apenas quando MERCHANT_EXPAND_VARIANT_IDS
@@ -390,4 +537,22 @@ export function resolveMerchantPilotExpandProductIds(
     return rawValue === String(MERCHANT_PILOT_VARIANT_PRODUCT_ID)
         ? [MERCHANT_PILOT_VARIANT_PRODUCT_ID]
         : undefined;
+}
+
+/**
+ * Resolve o conjunto de IDs com expansão de variantes habilitada a partir de `MERCHANT_EXPAND_VARIANT_IDS`:
+ * - `"14"`: preserva o piloto da Artist Series (`[14]`)
+ * - `"validated"`: habilita os 10 grupos validados (`[6, 8, 12, 13, 14, 22, 24, 31, 32, 33]`)
+ * - qualquer outro valor (ausente, vazio, espaços, lista arbitrária, `"all"`, etc.): mantém o feed padrão intacto.
+ */
+export function resolveMerchantExpandVariantProductIds(
+    rawValue?: string | null
+): readonly number[] | undefined {
+    if (rawValue === String(MERCHANT_PILOT_VARIANT_PRODUCT_ID)) {
+        return [MERCHANT_PILOT_VARIANT_PRODUCT_ID];
+    }
+    if (rawValue === MERCHANT_GENERAL_EXPAND_MODE) {
+        return [...MERCHANT_VALIDATED_VARIANT_PRODUCT_IDS];
+    }
+    return undefined;
 }

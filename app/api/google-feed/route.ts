@@ -3,7 +3,7 @@ import { PHASE_PRODUCTION_BUILD } from 'next/constants';
 import { supabase } from '@/lib/supabase';
 import { createSupabaseAdminClient } from '@/lib/supabase-admin';
 import { getActiveCampaign } from '@/lib/campaign-service';
-import { buildGoogleMerchantFeedXml, resolveMerchantPilotExpandProductIds } from '@/lib/merchant-xml';
+import { buildGoogleMerchantFeedXml, resolveMerchantExpandVariantProductIds } from '@/lib/merchant-xml';
 import {
   cleanMerchantText,
   PUBLIC_PRODUCT_COLUMNS,
@@ -94,7 +94,7 @@ export async function GET() {
     }
 
     const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://gringastylebr.com.br').replace(/\/+$/, '');
-    const expandVariantProductIds = resolveMerchantPilotExpandProductIds(
+    const expandVariantProductIds = resolveMerchantExpandVariantProductIds(
       process.env.MERCHANT_EXPAND_VARIANT_IDS
     );
     const { xml } = buildGoogleMerchantFeedXml(produtos, {
