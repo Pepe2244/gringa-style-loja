@@ -21,6 +21,7 @@ import {
     buildVariantProductUrl,
     extractVariantVisualKey,
     getUniqueVisualVariantKeys,
+    PRODUCT_33_CONFIRMED_VARIANT_IMAGES,
     resolveVariantImageUrl,
     resolveVariantOptionFromQuery,
     sanitizeVariantImageMap,
@@ -344,11 +345,9 @@ test('resolveMerchantPilotExpandProductIds enables [14] only when MERCHANT_EXPAN
     }
 });
 
-test('resolveMerchantExpandVariantProductIds supports pilot "14", general "validated" and rejects any other value', () => {
+test('resolveMerchantExpandVariantProductIds supports pilot "14", scoped "validated" [14,22,24,33] and rejects any other value', () => {
     assert.deepEqual(resolveMerchantExpandVariantProductIds('14'), [14]);
-    assert.deepEqual(resolveMerchantExpandVariantProductIds('validated'), [
-        6, 8, 12, 13, 14, 22, 24, 31, 32, 33,
-    ]);
+    assert.deepEqual(resolveMerchantExpandVariantProductIds('validated'), [14, 22, 24, 33]);
     assert.deepEqual(resolveMerchantExpandVariantProductIds('validated'), [...MERCHANT_VALIDATED_VARIANT_PRODUCT_IDS]);
 
     for (const rawValue of [
@@ -362,7 +361,12 @@ test('resolveMerchantExpandVariantProductIds supports pilot "14", general "valid
         'all',
         '*',
         '6',
-        '14,22,24',
+        '8',
+        '12',
+        '13',
+        '31',
+        '32',
+        '14,22,24,33',
         '15',
         '19',
         '014',
@@ -390,7 +394,7 @@ test('expands color variants including plural tipo="cores" (ID 12) and preserves
     const feed = buildGoogleMerchantFeedXml([cap12], {
         siteUrl: SITE_URL,
         now: FIXED_NOW,
-        expandVariantProductIds: resolveMerchantExpandVariantProductIds('validated'),
+        expandVariantProductIds: [12],
     });
 
     assert.equal(feed.itemCount, 4);
@@ -438,7 +442,7 @@ test('explicitly maps ID 13 (Modelo e Tamanho) into 28 unique (pattern, size) of
     const feed = buildGoogleMerchantFeedXml([product13], {
         siteUrl: SITE_URL,
         now: FIXED_NOW,
-        expandVariantProductIds: resolveMerchantExpandVariantProductIds('validated'),
+        expandVariantProductIds: [13],
     });
 
     assert.equal(feed.itemCount, 28);
@@ -519,7 +523,7 @@ test('maps ID 32 (Modelo / Tema) uniformly via variant_option Tema without parti
     const feed = buildGoogleMerchantFeedXml([product32, product33], {
         siteUrl: SITE_URL,
         now: FIXED_NOW,
-        expandVariantProductIds: resolveMerchantExpandVariantProductIds('validated'),
+        expandVariantProductIds: [32, 33],
     });
 
     assert.equal(feed.itemCount, 11);
@@ -634,7 +638,7 @@ test('XML feed uses mapped variant image as g:image_link and keeps parent image 
     const feed = buildGoogleMerchantFeedXml([product13], {
         siteUrl: SITE_URL,
         now: FIXED_NOW,
-        expandVariantProductIds: resolveMerchantExpandVariantProductIds('validated'),
+        expandVariantProductIds: [13],
     });
 
     const blocks = [...feed.xml.matchAll(/<item>[\s\S]*?<\/item>/g)].map((m) => m[0]);
@@ -652,21 +656,127 @@ test('XML feed uses mapped variant image as g:image_link and keeps parent image 
     assert.match(unmappedBlock, /<g:image_link>https:\/\/cdn\.example\.com\/hero\.webp<\/g:image_link>/);
 });
 
-test('does not expand unvalidated products even with item_group_id and variants when mode is "validated"', () => {
-    const unvalidated = createBaseProduct({
-        id: 99,
-        item_group_id: 'gs-99',
-        variants: { tipo: 'Cor', opcoes: ['Preto', 'Branco'] },
+test('Product #33 under "validated" uses confirmed Fotos 1/2/3 with zero additional_image_link and excludes promo photo #13', () => {
+    const foto1 = PRODUCT_33_CONFIRMED_VARIANT_IMAGES['Vermelha (Mandala)'];
+    const foto2 = PRODUCT_33_CONFIRMED_VARIANT_IMAGES['Azul (Abstrato)'];
+    const foto3 = PRODUCT_33_CONFIRMED_VARIANT_IMAGES['Preta (Caveiras Mexicanas)'];
+    const promoFoto13 = 'https://pub-564d2f4b7a4d46f0a354513cc782519c.r2.dev/1793454628937-IMG_3128.webp';
+
+    const product33 = createBaseProduct({
+        id: 33,
+        nome: 'Máscara de Caldeira Gringa Style - Especial para Parede de Caldeiraria',
+        slug: 'mascara-de-caldeira-gringa-style-especial-para-parede-de-caldeiraria',
+        merchant_title: 'Máscara de Solda Compacta Gringa Style para Caldeiraria',
+        preco: 500,
+        preco_promocional: 450,
+        item_group_id: 'gs-33',
+        imagens: [foto1, foto2, foto3, promoFoto13],
+        media_urls: [foto1, foto2, foto3, promoFoto13],
+        variants: {
+            tipo: 'Cor / Estampa',
+            opcoes: ['Vermelha (Mandala)', 'Azul (Abstrato)', 'Preta (Caveiras Mexicanas)'],
+        },
     });
 
-    const feed = buildGoogleMerchantFeedXml([unvalidated], {
+    const feed = buildGoogleMerchantFeedXml([product33], {
         siteUrl: SITE_URL,
         now: FIXED_NOW,
         expandVariantProductIds: resolveMerchantExpandVariantProductIds('validated'),
     });
 
-    assert.equal(feed.itemCount, 1);
+    assert.equal(feed.itemCount, 3);
+    assert.doesNotMatch(feed.xml, /<g:id>33<\/g:id>/);
+    assert.doesNotMatch(feed.xml, /<g:additional_image_link>/);
+    assert.doesNotMatch(feed.xml, /1793454628937-IMG_3128\.webp/);
+
+    const blocks = [...feed.xml.matchAll(/<item>[\s\S]*?<\/item>/g)].map((m) => m[0]);
+    for (const [id, expectedImg, otherImgs] of [
+        ['33-vermelha-mandala', foto1, [foto2, foto3]],
+        ['33-azul-abstrato', foto2, [foto1, foto3]],
+        ['33-preta-caveiras-mexicanas', foto3, [foto1, foto2]],
+    ] as const) {
+        const block = blocks.find((b) => b.includes(`<g:id>${id}</g:id>`));
+        assert.ok(block, `Expected ${id}`);
+        assert.ok(block.includes(`<g:image_link>${expectedImg}</g:image_link>`), `Expected image_link for ${id}`);
+        for (const otherImg of otherImgs) {
+            assert.equal(block.includes(otherImg), false, `Offer ${id} must not include ${otherImg}`);
+        }
+    }
+});
+
+test('generic variant image mapping excludes other variants mapped photos from additional_image_link while keeping neutral gallery photos', () => {
+    const neutralImg = 'https://cdn.example.com/neutral-detail.webp';
+    const redImg = 'https://cdn.example.com/red.webp';
+    const blueImg = 'https://cdn.example.com/blue.webp';
+
+    const product = createBaseProduct({
+        id: 6,
+        nome: 'Camisa Teste',
+        slug: 'camisa-teste',
+        item_group_id: 'gs-6',
+        imagens: [redImg, blueImg, neutralImg],
+        variants: {
+            tipo: 'Cor',
+            opcoes: ['Vermelha', 'Azul'],
+            imagens: {
+                Vermelha: redImg,
+                Azul: blueImg,
+            },
+        } as MerchantProductInput['variants'],
+    });
+
+    const feed = buildGoogleMerchantFeedXml([product], {
+        siteUrl: SITE_URL,
+        now: FIXED_NOW,
+        expandVariantProductIds: [6],
+    });
+
+    const blocks = [...feed.xml.matchAll(/<item>[\s\S]*?<\/item>/g)].map((m) => m[0]);
+    const redBlock = blocks.find((b) => b.includes('<g:id>6-vermelha</g:id>'));
+    assert.ok(redBlock);
+    assert.ok(redBlock.includes(`<g:image_link>${redImg}</g:image_link>`));
+    assert.ok(redBlock.includes(`<g:additional_image_link>${neutralImg}</g:additional_image_link>`));
+    assert.equal(redBlock.includes(blueImg), false);
+});
+
+test('does not expand products outside [14, 22, 24, 33] when mode is "validated"', () => {
+    const unexpanded = [
+        createBaseProduct({
+            id: 6,
+            item_group_id: 'gs-6',
+            variants: { tipo: 'Cor', opcoes: ['vermelha', 'Azul', 'Branca'] },
+        }),
+        createBaseProduct({
+            id: 13,
+            item_group_id: 'gs-13',
+            variants: { tipo: 'Modelo e Tamanho', opcoes: ['Magenta - P', 'Magenta - M'] },
+        }),
+        createBaseProduct({
+            id: 32,
+            item_group_id: 'gs-32',
+            variants: { tipo: 'Modelo / Tema', opcoes: ['Dragon Ball (Laranja)', 'Pokébola'] },
+        }),
+        createBaseProduct({
+            id: 99,
+            item_group_id: 'gs-99',
+            variants: { tipo: 'Cor', opcoes: ['Preto', 'Branco'] },
+        }),
+    ];
+
+    const feed = buildGoogleMerchantFeedXml(unexpanded, {
+        siteUrl: SITE_URL,
+        now: FIXED_NOW,
+        expandVariantProductIds: resolveMerchantExpandVariantProductIds('validated'),
+    });
+
+    assert.equal(feed.itemCount, 4);
+    assert.match(feed.xml, /<g:id>6<\/g:id>/);
+    assert.match(feed.xml, /<g:id>13<\/g:id>/);
+    assert.match(feed.xml, /<g:id>32<\/g:id>/);
     assert.match(feed.xml, /<g:id>99<\/g:id>/);
+    assert.doesNotMatch(feed.xml, /<g:id>6-vermelha<\/g:id>/);
+    assert.doesNotMatch(feed.xml, /<g:id>13-magenta-p<\/g:id>/);
+    assert.doesNotMatch(feed.xml, /<g:id>32-pokebola<\/g:id>/);
     assert.doesNotMatch(feed.xml, /<g:id>99-preto<\/g:id>/);
 });
 

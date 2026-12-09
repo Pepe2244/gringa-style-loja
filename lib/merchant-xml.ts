@@ -1,6 +1,7 @@
 import {
     buildVariantProductUrl,
     buildVariantQuerySlug,
+    getEffectiveVariantImageMap,
     resolveVariantImageUrl,
     type VariantWithOptionalImages,
 } from '../utils/variantSelection.ts';
@@ -424,27 +425,48 @@ export function resolveExpandedVariantAttributes(
     };
 }
 
+export const PRODUCT_33_EXCLUDED_XML_IMAGE_URLS: ReadonlySet<string> = new Set([
+    'https://pub-564d2f4b7a4d46f0a354513cc782519c.r2.dev/1793454628937-IMG_3128.webp',
+]);
+
 function buildVariantImageOverrides(
     resolved: MerchantProductDiagnostic['resolved'],
     product: MerchantProductInput,
     option: string,
     siteUrl: string
 ): { imageLink?: string; additionalImageLinks?: string[] } {
-    const rawVariantImage = resolveVariantImageUrl(
-        product.variants as VariantWithOptionalImages | null | undefined,
-        option
-    );
+    const variantsWithImages = product.variants as VariantWithOptionalImages | null | undefined;
+    const rawVariantImage = resolveVariantImageUrl(variantsWithImages, option, resolved.numericId);
     if (!rawVariantImage) {
         return {};
     }
 
     const formattedVariantImage = formatMerchantImageUrl(rawVariantImage, siteUrl);
-    if (!formattedVariantImage) {
+    if (!formattedVariantImage || PRODUCT_33_EXCLUDED_XML_IMAGE_URLS.has(formattedVariantImage)) {
         return {};
     }
 
+    // Produto #33 (Máscara de Caldeira): cada foto da galeria pertence a uma estampa específica
+    // (além de duplicatas/marca d'água e da foto promocional "SÓ R$ 420").
+    // Emite apenas a foto confirmada da variante sem additional_image_link cruzado.
+    if (resolved.numericId === 33) {
+        return {
+            imageLink: formattedVariantImage,
+            additionalImageLinks: [],
+        };
+    }
+
+    const effectiveMap = getEffectiveVariantImageMap(variantsWithImages, resolved.numericId);
+    const otherVariantImages = new Set<string>();
+    for (const url of Object.values(effectiveMap)) {
+        const formattedOther = formatMerchantImageUrl(url, siteUrl);
+        if (formattedOther && formattedOther !== formattedVariantImage) {
+            otherVariantImages.add(formattedOther);
+        }
+    }
+
     const additionalImageLinks: string[] = [];
-    const seen = new Set<string>([formattedVariantImage]);
+    const seen = new Set<string>([formattedVariantImage, ...otherVariantImages]);
 
     for (const candidate of [resolved.imageLink, ...resolved.additionalImageLinks]) {
         if (candidate && !seen.has(candidate)) {
@@ -615,7 +637,7 @@ ${itemsXml}
 export const MERCHANT_EXPAND_VARIANT_IDS_ENV = 'MERCHANT_EXPAND_VARIANT_IDS';
 export const MERCHANT_PILOT_VARIANT_PRODUCT_ID = 14 as const;
 export const MERCHANT_GENERAL_EXPAND_MODE = 'validated' as const;
-export const MERCHANT_VALIDATED_VARIANT_PRODUCT_IDS = [6, 8, 12, 13, 14, 22, 24, 31, 32, 33] as const;
+export const MERCHANT_VALIDATED_VARIANT_PRODUCT_IDS = [14, 22, 24, 33] as const;
 
 /**
  * Habilita a expansão seletiva do piloto apenas quando MERCHANT_EXPAND_VARIANT_IDS
@@ -632,7 +654,7 @@ export function resolveMerchantPilotExpandProductIds(
 /**
  * Resolve o conjunto de IDs com expansão de variantes habilitada a partir de `MERCHANT_EXPAND_VARIANT_IDS`:
  * - `"14"`: preserva o piloto da Artist Series (`[14]`)
- * - `"validated"`: habilita os 10 grupos validados (`[6, 8, 12, 13, 14, 22, 24, 31, 32, 33]`)
+ * - `"validated"`: habilita os 4 grupos validados (`[14, 22, 24, 33]`)
  * - qualquer outro valor (ausente, vazio, espaços, lista arbitrária, `"all"`, etc.): mantém o feed padrão intacto.
  */
 export function resolveMerchantExpandVariantProductIds(

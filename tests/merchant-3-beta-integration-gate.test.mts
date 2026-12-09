@@ -590,7 +590,12 @@ test('Beta Gate — Merchant XML contract: default feed unchanged, pilot "14" an
             categoriaNome: 'Máscaras de Solda',
             em_estoque: true,
             availability: 'in_stock',
-            imagens: ['https://cdn.example.com/33.webp'],
+            imagens: [
+                'https://pub-564d2f4b7a4d46f0a354513cc782519c.r2.dev/1793454537555-365d906c-1fe5-47a0-9fec-2b77278800a7.webp',
+                'https://pub-564d2f4b7a4d46f0a354513cc782519c.r2.dev/1793454539347-250565a3-44e4-4d95-a8f2-eb76341fc195.webp',
+                'https://pub-564d2f4b7a4d46f0a354513cc782519c.r2.dev/1793454540612-c002cbab-ba48-47f0-85d3-a653bcae0589.webp',
+                'https://pub-564d2f4b7a4d46f0a354513cc782519c.r2.dev/1793454628937-IMG_3128.webp',
+            ],
             brand: 'Gringa Style',
             weight: 0.5,
             merchant_enabled: true,
@@ -692,9 +697,9 @@ test('Beta Gate — Merchant XML contract: default feed unchanged, pilot "14" an
         assert.equal(pilotOtherItems[i], baselineOtherItems[i]);
     }
 
-    // Geral ("validated"): apenas os 10 grupos validados expandem; ID 14 e itens simples/não validados ficam intactos
+    // Geral ("validated"): apenas os 4 grupos validados [14, 22, 24, 33] expandem; ID 14 e demais 18 itens ficam intactos
     const validatedIds = resolveMerchantExpandVariantProductIds('validated');
-    assert.deepEqual(validatedIds, [6, 8, 12, 13, 14, 22, 24, 31, 32, 33]);
+    assert.deepEqual(validatedIds, [14, 22, 24, 33]);
 
     const general = buildGoogleMerchantFeedXml(catalog, {
         siteUrl,
@@ -703,8 +708,8 @@ test('Beta Gate — Merchant XML contract: default feed unchanged, pilot "14" an
         expandVariantProductIds: validatedIds,
     });
 
-    // 3 + 4 + 4 + 4 + 7 + 7 + 7 + 3 + 4 + 3 = 46 ofertas expandidas + 12 itens simples = 58 itens
-    assert.equal(general.itemCount, 58);
+    // 7 (ID 14) + 7 (ID 22) + 7 (ID 24) + 3 (ID 33) = 24 ofertas + 18 itens inalterados (6, 8, 12, 13, 31, 32 + 12 simples) = 42 itens
+    assert.equal(general.itemCount, 42);
     const generalItems = [...general.xml.matchAll(/        <item>[\s\S]*?<\/item>/g)].map((m) => m[0]);
     const generalIds = generalItems.map((block) => block.match(/<g:id>([^<]+)<\/g:id>/)?.[1] ?? '');
 
@@ -717,28 +722,38 @@ test('Beta Gate — Merchant XML contract: default feed unchanged, pilot "14" an
     const general14Offers = generalItems.filter((item) => /<g:id>14-/.test(item));
     assert.deepEqual(general14Offers, pilot14Offers);
 
-    const simpleIds = simpleProducts.map((p) => String(p.id));
-    for (const simpleId of simpleIds) {
-        const baselineBlock = baselineItems.find((item) => item.includes(`<g:id>${simpleId}</g:id>`));
-        const generalBlock = generalItems.find((item) => item.includes(`<g:id>${simpleId}</g:id>`));
-        assert.ok(baselineBlock);
-        assert.equal(generalBlock, baselineBlock);
+    const unchangedProductIds = [
+        6,
+        8,
+        12,
+        13,
+        31,
+        32,
+        ...simpleProducts.map((p) => Number(p.id)),
+    ];
+    assert.equal(unchangedProductIds.length, 18);
+    for (const unchangedId of unchangedProductIds) {
+        const baselineBlock = baselineItems.find((item) => item.includes(`<g:id>${unchangedId}</g:id>`));
+        const generalBlock = generalItems.find((item) => item.includes(`<g:id>${unchangedId}</g:id>`));
+        assert.ok(baselineBlock, `Missing baseline item ${unchangedId}`);
+        assert.equal(generalBlock, baselineBlock, `Unexpanded item ${unchangedId} changed unexpectedly`);
     }
     assert.equal(generalIds.includes('99-preto'), false);
 
-    // Cabo #32 usa variant_option Tema nas 8/4 variantes sem color/pattern parcial
-    const product32Items = generalItems.filter((item) => /<g:id>32-/.test(item));
-    assert.equal(product32Items.length, 4);
-    for (const item of product32Items) {
-        assert.match(item, /<g:variant_option>\s*<g:name>Tema<\/g:name>/);
-        assert.doesNotMatch(item, /<g:color>/);
-        assert.doesNotMatch(item, /<g:pattern>/);
-    }
-
-    // Camiseta #13 propaga a foto do modelo Magenta para todos os tamanhos desse modelo
-    for (const mappedId of ['13-magenta-p', '13-magenta-m']) {
-        const block = generalItems.find((item) => item.includes(`<g:id>${mappedId}</g:id>`));
-        assert.ok(block);
-        assert.match(block, /<g:image_link>https:\/\/cdn\.example\.com\/13-magenta\.webp<\/g:image_link>/);
+    // #33 usa fotos 1/2/3 confirmadas, sem additional_image_link e sem a foto #13 promocional
+    const expected33Photos: Record<string, string> = {
+        '33-vermelha-mandala':
+            'https://pub-564d2f4b7a4d46f0a354513cc782519c.r2.dev/1793454537555-365d906c-1fe5-47a0-9fec-2b77278800a7.webp',
+        '33-azul-abstrato':
+            'https://pub-564d2f4b7a4d46f0a354513cc782519c.r2.dev/1793454539347-250565a3-44e4-4d95-a8f2-eb76341fc195.webp',
+        '33-preta-caveiras-mexicanas':
+            'https://pub-564d2f4b7a4d46f0a354513cc782519c.r2.dev/1793454540612-c002cbab-ba48-47f0-85d3-a653bcae0589.webp',
+    };
+    for (const [offerId, expectedImg] of Object.entries(expected33Photos)) {
+        const block = generalItems.find((item) => item.includes(`<g:id>${offerId}</g:id>`));
+        assert.ok(block, `Expected ${offerId}`);
+        assert.ok(block.includes(`<g:image_link>${expectedImg}</g:image_link>`));
+        assert.doesNotMatch(block, /<g:additional_image_link>/);
+        assert.doesNotMatch(block, /1793454628937-IMG_3128\.webp/);
     }
 });

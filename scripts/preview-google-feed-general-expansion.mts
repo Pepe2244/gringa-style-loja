@@ -16,7 +16,11 @@ import {
     MERCHANT_VALIDATED_VARIANT_PRODUCT_IDS,
     resolveMerchantExpandVariantProductIds,
 } from '../lib/merchant-xml.ts';
-import { buildVariantQuerySlug, resolveVariantOptionFromQuery } from '../utils/variantSelection.ts';
+import {
+    buildVariantQuerySlug,
+    PRODUCT_33_CONFIRMED_VARIANT_IMAGES,
+    resolveVariantOptionFromQuery,
+} from '../utils/variantSelection.ts';
 
 dotenv.config({ path: '.env.local', quiet: true });
 
@@ -219,7 +223,7 @@ async function main() {
     assert.equal(liveItems.length, 28, `Esperado 28 itens no feed de produção, recebido ${liveItems.length}`);
     assert.equal(pilotItems.length, 28, `Esperado 28 itens no modo piloto 14, recebido ${pilotItems.length}`);
     assert.equal(baselineItems.length, 22, `Esperado 22 itens no baseline, recebido ${baselineItems.length}`);
-    assert.equal(generalItems.length, 86, `Esperado 86 itens na expansão geral, recebido ${generalItems.length}`);
+    assert.equal(generalItems.length, 42, `Esperado 42 itens na expansão geral, recebido ${generalItems.length}`);
 
     // Verificar IDs únicos, comprimento <= 50 e formato [a-z0-9-]+
     const seenGeneralIds = new Set<string>();
@@ -235,7 +239,7 @@ async function main() {
         }
     }
 
-    // Verificar ausência de IDs-pai dos 10 grupos validados
+    // Verificar ausência de IDs-pai dos 4 grupos validados [14, 22, 24, 33]
     const validatedIdSet = new Set<number>(MERCHANT_VALIDATED_VARIANT_PRODUCT_IDS);
     for (const parentId of MERCHANT_VALIDATED_VARIANT_PRODUCT_IDS) {
         assert.equal(
@@ -245,7 +249,7 @@ async function main() {
         );
     }
 
-    // Comparar 7/7 ofertas do ID 14 e 12/12 itens simples byte a byte com a produção ao vivo
+    // Comparar 7/7 ofertas do ID 14 e 18/18 demais itens não expandidos byte a byte com a produção ao vivo
     const live14Items = liveItems.filter((item) => item.id.startsWith('14-'));
     const general14Items = generalItems.filter((item) => item.id.startsWith('14-'));
     assert.equal(live14Items.length, 7);
@@ -262,39 +266,48 @@ async function main() {
         identical14Count += 1;
     }
 
-    const simpleProducts = produtos.filter((p) => p.merchant_enabled !== false && !validatedIdSet.has(Number(p.id)));
-    assert.equal(simpleProducts.length, 12, `Esperado 12 itens simples, encontrado ${simpleProducts.length}`);
+    const unexpandedProducts = produtos.filter((p) => p.merchant_enabled !== false && !validatedIdSet.has(Number(p.id)));
+    assert.equal(unexpandedProducts.length, 18, `Esperado 18 itens não expandidos, encontrado ${unexpandedProducts.length}`);
 
-    let identicalSimpleCount = 0;
-    for (const simple of simpleProducts) {
-        const sid = String(simple.id);
+    let identicalUnexpandedCount = 0;
+    for (const unexpanded of unexpandedProducts) {
+        const sid = String(unexpanded.id);
         const liveItem = liveItems.find((item) => item.id === sid);
         const generalItem = generalItems.find((item) => item.id === sid);
-        assert.ok(liveItem, `Item simples ${sid} ausente na produção.`);
-        assert.ok(generalItem, `Item simples ${sid} ausente na expansão geral.`);
-        assert.equal(generalItem.xml, liveItem.xml, `Item simples ${sid} diverge byte a byte da produção.`);
-        identicalSimpleCount += 1;
+        assert.ok(liveItem, `Item não expandido ${sid} ausente na produção.`);
+        assert.ok(generalItem, `Item não expandido ${sid} ausente na expansão geral.`);
+        assert.equal(generalItem.xml, liveItem.xml, `Item não expandido ${sid} diverge byte a byte da produção.`);
+        identicalUnexpandedCount += 1;
     }
 
-    // Verificar os 10 grupos validados, round-trip de ?variante=, ausência de gtin/mpn e tuplas distintas
+    // Verificar os 4 grupos validados [14, 22, 24, 33], preços/prazos vigentes, fotos da #33 e round-trip de ?variante=
     const groupReports: Array<{
         productId: number;
         itemGroupId: string;
         tipo: string;
         offerCount: number;
         sampleIds: string[];
-        hasParentSizeLeak: string | null;
-        offersWithoutColor: number;
+        priceSummary: string;
+        handlingSummary: string;
     }> = [];
 
     let totalExpandedOffers = 0;
     let totalVerifiedLinks = 0;
+    const promoFoto13Url = 'https://pub-564d2f4b7a4d46f0a354513cc782519c.r2.dev/1793454628937-IMG_3128.webp';
 
     for (const productId of MERCHANT_VALIDATED_VARIANT_PRODUCT_IDS) {
         const product = produtos.find((p) => Number(p.id) === productId);
         assert.ok(product, `Produto validado ID ${productId} ausente no Supabase.`);
         const expectedGroupId = `gs-${productId}`;
         assert.equal(cleanMerchantText(product.item_group_id), expectedGroupId);
+
+        const baselineParent = baselineItems.find((item) => item.id === String(productId));
+        assert.ok(baselineParent, `Baseline sem produto-pai ${productId}`);
+        const expectedPrice = extractTagValue(baselineParent.xml, 'g:price');
+        const expectedSalePrice = extractTagValue(baselineParent.xml, 'g:sale_price');
+        const expectedAvailability = extractTagValue(baselineParent.xml, 'g:availability');
+        const expectedMinHandling = extractTagValue(baselineParent.xml, 'g:min_handling_time');
+        const expectedMaxHandling = extractTagValue(baselineParent.xml, 'g:max_handling_time');
 
         const options = Array.isArray(product.variants?.opcoes)
             ? product.variants.opcoes.map((o) => cleanMerchantText(String(o ?? ''))).filter(Boolean)
@@ -305,7 +318,6 @@ async function main() {
         assert.equal(groupOffers.length, options.length, `Contagem incorreta para grupo ${productId}`);
 
         const tuples = new Set<string>();
-        let offersWithoutColor = 0;
 
         options.forEach((opt, idx) => {
             const slug = buildVariantQuerySlug(opt, idx);
@@ -320,21 +332,49 @@ async function main() {
             const size = extractTagValue(offer.xml, 'g:size');
             const color = extractTagValue(offer.xml, 'g:color');
             const pattern = extractTagValue(offer.xml, 'g:pattern');
+            const imageLink = extractTagValue(offer.xml, 'g:image_link');
+            const additionalImages = [...offer.xml.matchAll(/<g:additional_image_link>([\s\S]*?)<\/g:additional_image_link>/g)].map(
+                (m) => m[1]
+            );
             const variantOptionMatch = offer.xml.match(
                 /<g:variant_option>\s*<g:name>([^<]+)<\/g:name>\s*<g:value>([^<]+)<\/g:value>\s*<\/g:variant_option>/
             );
             const variantOption = variantOptionMatch ? `${variantOptionMatch[1]}:${variantOptionMatch[2]}` : null;
 
-            if (productId === 32) {
-                assert.equal(color, null, `Cabo #32 (${expectedOfferId}) não deve emitir <g:color> parcial.`);
-                assert.equal(pattern, null, `Cabo #32 (${expectedOfferId}) não deve emitir <g:pattern>.`);
-                assert.ok(variantOption?.startsWith('Tema:'), `Cabo #32 (${expectedOfferId}) deve emitir variant_option Tema.`);
-            }
-
             assert.equal(itemGroupId, expectedGroupId);
             assert.equal(gtin, null, `Oferta expandida ${expectedOfferId} não deve emitir gtin do pai.`);
             assert.equal(mpn, null, `Oferta expandida ${expectedOfferId} não deve emitir mpn do pai.`);
+            assert.equal(extractTagValue(offer.xml, 'g:price'), expectedPrice);
+            assert.equal(extractTagValue(offer.xml, 'g:sale_price'), expectedSalePrice);
+            assert.equal(extractTagValue(offer.xml, 'g:availability'), expectedAvailability);
+            assert.equal(extractTagValue(offer.xml, 'g:min_handling_time'), expectedMinHandling);
+            assert.equal(extractTagValue(offer.xml, 'g:max_handling_time'), expectedMaxHandling);
             assert.ok(link, `Oferta ${expectedOfferId} sem <g:link>.`);
+
+            if (productId === 33) {
+                const expectedImg = PRODUCT_33_CONFIRMED_VARIANT_IMAGES[opt];
+                assert.ok(expectedImg, `Sem foto confirmada para #33 opção ${opt}`);
+                assert.equal(imageLink, expectedImg, `Foto principal divergente em ${expectedOfferId}`);
+                assert.equal(
+                    additionalImages.length,
+                    0,
+                    `Oferta ${expectedOfferId} não deve ter <g:additional_image_link> cruzado ou promocional.`
+                );
+                assert.equal(
+                    offer.xml.includes(promoFoto13Url),
+                    false,
+                    `Oferta ${expectedOfferId} não pode conter a foto promocional #13 (R$ 420).`
+                );
+                for (const [otherOpt, otherUrl] of Object.entries(PRODUCT_33_CONFIRMED_VARIANT_IMAGES)) {
+                    if (otherOpt !== opt) {
+                        assert.equal(
+                            offer.xml.includes(otherUrl),
+                            false,
+                            `Oferta ${expectedOfferId} não pode conter imagem de outra estampa (${otherOpt}).`
+                        );
+                    }
+                }
+            }
 
             const parsedUrl = new URL(link);
             const queryParam = parsedUrl.searchParams.get('variante');
@@ -347,20 +387,14 @@ async function main() {
             );
             totalVerifiedLinks += 1;
 
-            if (!color && !variantOption) {
-                offersWithoutColor += 1;
-            }
-
             const tuple = `${size ?? ''}|${color ?? ''}|${pattern ?? ''}|${variantOption ?? ''}`;
             assert.equal(tuples.has(tuple), false, `Tupla duplicada no grupo ${productId}: ${tuple}`);
             tuples.add(tuple);
         });
 
         totalExpandedOffers += groupOffers.length;
-        const parentSize = cleanMerchantText(product.size) || null;
-        const firstOfferSize = extractTagValue(groupOffers[0].xml, 'g:size');
-        const hasParentSizeLeak =
-            parentSize && firstOfferSize === parentSize && /[,/]/.test(parentSize) ? parentSize : null;
+        const priceSummary = expectedSalePrice ? `${expectedPrice} -> ${expectedSalePrice}` : `${expectedPrice}`;
+        const handlingSummary = `${expectedMinHandling}-${expectedMaxHandling}d (${expectedAvailability})`;
 
         groupReports.push({
             productId,
@@ -368,29 +402,29 @@ async function main() {
             tipo: cleanMerchantText(product.variants?.tipo),
             offerCount: groupOffers.length,
             sampleIds: groupOffers.slice(0, 3).map((o) => o.id),
-            hasParentSizeLeak,
-            offersWithoutColor,
+            priceSummary,
+            handlingSummary,
         });
     }
 
-    assert.equal(totalExpandedOffers, 74);
-    assert.equal(totalVerifiedLinks, 74);
-    assert.equal(totalExpandedOffers + identicalSimpleCount, generalItems.length);
+    assert.equal(totalExpandedOffers, 24);
+    assert.equal(totalVerifiedLinks, 24);
+    assert.equal(totalExpandedOffers + identicalUnexpandedCount, generalItems.length);
 
-    console.log('=== Prévia Expansão Geral Validada (Google Merchant XML) ===');
+    console.log('=== Prévia Expansão Validada [14, 22, 24, 33] (Google Merchant XML) ===');
     console.log(`Catálogo Supabase: ${produtos.length} produtos`);
     console.log(`Produção ao vivo (${LIVE_FEED_URL}): ${liveItems.length} itens`);
     console.log(`Baseline (off):    ${baselineItems.length} itens -> ${path.relative(process.cwd(), baselinePath)}`);
     console.log(`Piloto (14):       ${pilotItems.length} itens -> ${path.relative(process.cwd(), pilotPath)}`);
-    console.log(`Geral (validated): ${generalItems.length} itens (${totalExpandedOffers} variantes em 10 grupos + ${identicalSimpleCount} simples) -> ${path.relative(process.cwd(), generalPath)}`);
+    console.log(`Validado (42):     ${generalItems.length} itens (${totalExpandedOffers} variantes em 4 grupos + ${identicalUnexpandedCount} itens inalterados) -> ${path.relative(process.cwd(), generalPath)}`);
     console.log(`ID 14 byte-a-byte idêntico à produção: ${identical14Count}/7`);
-    console.log(`Itens simples byte-a-byte idênticos à produção: ${identicalSimpleCount}/12`);
-    console.log(`Links ?variante= validados (round-trip exato): ${totalVerifiedLinks}/74`);
+    console.log(`Demais 18 itens byte-a-byte idênticos à produção: ${identicalUnexpandedCount}/18`);
+    console.log(`Links ?variante= validados (round-trip exato): ${totalVerifiedLinks}/24`);
     console.log(`IDs únicos: ${seenGeneralIds.size}/${generalItems.length} (máx. ${maxIdLength} caracteres)`);
     console.log('\nGrupos expandidos:');
     for (const g of groupReports) {
         console.log(
-            `  - ID ${g.productId} (${g.itemGroupId}) | tipo="${g.tipo}" | ofertas=${g.offerCount} | exemplos=${g.sampleIds.join(', ')}${g.hasParentSizeLeak ? ` | size_pai_preservado="${g.hasParentSizeLeak}"` : ''}${g.offersWithoutColor > 0 ? ` | sem_color=${g.offersWithoutColor}` : ''}`
+            `  - ID ${g.productId} (${g.itemGroupId}) | tipo="${g.tipo}" | ofertas=${g.offerCount} | preço=${g.priceSummary} | prazo=${g.handlingSummary} | exemplos=${g.sampleIds.join(', ')}`
         );
     }
 }

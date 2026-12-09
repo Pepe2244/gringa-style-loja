@@ -156,7 +156,7 @@ export default function ProductPageContent({
     useEffect(() => {
         if (!product || !selectedVariant) return;
         const variants = product.variants as unknown as ProductVariant | null | undefined;
-        const mappedImage = resolveVariantImageUrl(variants, selectedVariant);
+        const mappedImage = resolveVariantImageUrl(variants, selectedVariant, product.id);
         if (!mappedImage) return;
 
         const mediaUrls = getProductMediaUrls(product);

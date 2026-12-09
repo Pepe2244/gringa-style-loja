@@ -168,29 +168,78 @@ function findMappedImageByCandidate(
     return null;
 }
 
+export const PRODUCT_33_CONFIRMED_VARIANT_IMAGES: Readonly<Record<string, string>> = {
+    'Vermelha (Mandala)':
+        'https://pub-564d2f4b7a4d46f0a354513cc782519c.r2.dev/1793454537555-365d906c-1fe5-47a0-9fec-2b77278800a7.webp',
+    'Azul (Abstrato)':
+        'https://pub-564d2f4b7a4d46f0a354513cc782519c.r2.dev/1793454539347-250565a3-44e4-4d95-a8f2-eb76341fc195.webp',
+    'Preta (Caveiras Mexicanas)':
+        'https://pub-564d2f4b7a4d46f0a354513cc782519c.r2.dev/1793454540612-c002cbab-ba48-47f0-85d3-a653bcae0589.webp',
+};
+
+export const DEFAULT_CONFIRMED_VARIANT_IMAGES_BY_PRODUCT_ID: Readonly<
+    Record<number, Readonly<Record<string, string>>>
+> = {
+    33: PRODUCT_33_CONFIRMED_VARIANT_IMAGES,
+};
+
+export function getEffectiveVariantImageMap(
+    variants: VariantWithOptionalImages | null | undefined,
+    productId?: number | string | null
+): Record<string, string> {
+    const numericId = productId !== undefined && productId !== null ? Number(productId) : NaN;
+    const defaults = Number.isFinite(numericId)
+        ? DEFAULT_CONFIRMED_VARIANT_IMAGES_BY_PRODUCT_ID[numericId]
+        : undefined;
+    const explicit =
+        variants?.imagens && typeof variants.imagens === 'object' && !Array.isArray(variants.imagens)
+            ? variants.imagens
+            : undefined;
+
+    return {
+        ...(defaults ?? {}),
+        ...(explicit ?? {}),
+    };
+}
+
 export function resolveVariantImageUrl(
     variants: VariantWithOptionalImages | null | undefined,
-    selectedOption: string | null | undefined
+    selectedOption: string | null | undefined,
+    productId?: number | string | null
 ): string | null {
-    if (
-        !variants?.imagens ||
-        typeof variants.imagens !== 'object' ||
-        Array.isArray(variants.imagens) ||
-        typeof selectedOption !== 'string'
-    ) {
+    if (typeof selectedOption !== 'string') {
         return null;
     }
 
     const trimmedOption = selectedOption.trim();
     if (!trimmedOption) return null;
 
-    const visualKey = extractVariantVisualKey(variants.tipo, trimmedOption);
+    const visualKey = extractVariantVisualKey(variants?.tipo, trimmedOption);
     const candidates = visualKey && visualKey !== trimmedOption ? [trimmedOption, visualKey] : [trimmedOption];
 
-    for (const candidate of candidates) {
-        const found = findMappedImageByCandidate(variants.imagens, candidate);
-        if (found) {
-            return found;
+    const explicitMap =
+        variants?.imagens && typeof variants.imagens === 'object' && !Array.isArray(variants.imagens)
+            ? variants.imagens
+            : null;
+    if (explicitMap) {
+        for (const candidate of candidates) {
+            const found = findMappedImageByCandidate(explicitMap, candidate);
+            if (found) {
+                return found;
+            }
+        }
+    }
+
+    const numericId = productId !== undefined && productId !== null ? Number(productId) : NaN;
+    const defaultMap = Number.isFinite(numericId)
+        ? DEFAULT_CONFIRMED_VARIANT_IMAGES_BY_PRODUCT_ID[numericId]
+        : undefined;
+    if (defaultMap) {
+        for (const candidate of candidates) {
+            const found = findMappedImageByCandidate(defaultMap, candidate);
+            if (found) {
+                return found;
+            }
         }
     }
 
