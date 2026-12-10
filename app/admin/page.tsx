@@ -26,6 +26,9 @@ const B2BMediaManager = dynamic(() => import('@/components/admin/B2BMediaManager
 const MerchantDiagnosticsManager = dynamic(() => import('@/components/admin/MerchantDiagnosticsManager'), {
     loading: () => <div className="text-center py-8 text-neutral-400">Carregando diagnóstico Merchant...</div>,
 });
+const OrdersManager = dynamic(() => import('@/components/admin/OrdersManager'), {
+    loading: () => <div className="text-center py-8 text-neutral-400">Carregando pedidos...</div>,
+});
 
 export default function AdminPage() {
     const [isAuthenticated, setIsAuthenticated] = useState(false);
@@ -147,6 +150,12 @@ export default function AdminPage() {
                     Produtos
                 </button>
                 <button
+                    className={`btn ${activeTab === 'pedidos' ? '' : 'btn-secundario'}`}
+                    onClick={() => setActiveTab('pedidos')}
+                >
+                    Pedidos
+                </button>
+                <button
                     className={`btn ${activeTab === 'rifas' ? '' : 'btn-secundario'}`}
                     onClick={() => setActiveTab('rifas')}
                 >
@@ -204,6 +213,7 @@ export default function AdminPage() {
                 {activeTab === 'categorias' && <CategoryManager />}
                 {activeTab === 'config' && <ConfigManager />}
                 {activeTab === 'b2b-media' && <B2BMediaManager />}
+                {activeTab === 'pedidos' && <OrdersManager />}
                 {activeTab === 'merchant' && (
                     <MerchantDiagnosticsManager
                         onEditProduct={(productId) => {

@@ -81,6 +81,15 @@ export default function CartPage() {
     const [focusedInput, setFocusedInput] = useState<string | null>(null);
 
     const [isCheckingOut, setIsCheckingOut] = useState(false);
+    const [infinitePayEnabled, setInfinitePayEnabled] = useState(false);
+    const [isInfinitePayLoading, setIsInfinitePayLoading] = useState(false);
+    const [infinitePayEmail, setInfinitePayEmail] = useState('');
+    const [infinitePayPhone, setInfinitePayPhone] = useState('');
+    const [infinitePayFallbackMsg, setInfinitePayFallbackMsg] = useState<string | null>(null);
+    const [infinitePayReturnStatus, setInfinitePayReturnStatus] = useState<{
+        type: 'success' | 'info' | 'error';
+        message: string;
+    } | null>(null);
     const [mounted, setMounted] = useState(false);
     const [allowManualAddress, setAllowManualAddress] = useState(false);
     const [qtyDrafts, setQtyDrafts] = useState<Record<number, string>>({});
@@ -115,6 +124,71 @@ export default function CartPage() {
         return () => {
             cepAbortControllerRef.current?.abort();
             shippingAbortControllerRef.current?.abort();
+        };
+    }, []);
+
+    useEffect(() => {
+        let active = true;
+        fetch('/api/checkout/infinitepay', { cache: 'no-store' })
+            .then((res) => (res.ok ? res.json() : { enabled: false }))
+            .then((data) => {
+                if (active && Boolean(data?.enabled)) {
+                    setInfinitePayEnabled(true);
+                }
+            })
+            .catch(() => {
+                // Falha ao consultar feature flag mantém botão online oculto (fail-closed)
+            });
+
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('infinitepay_return') === '1') {
+            const orderNsu = params.get('order_nsu') || '';
+            const slug = params.get('slug') || '';
+            const transactionNsu = params.get('transaction_nsu') || '';
+            const receiptUrl = params.get('receipt_url') || undefined;
+            if (orderNsu && slug && transactionNsu) {
+                fetch('/api/checkout/infinitepay/confirm', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        order_nsu: orderNsu,
+                        slug,
+                        transaction_nsu: transactionNsu,
+                        receipt_url: receiptUrl,
+                    }),
+                })
+                    .then(async (res) => {
+                        const data = await res.json();
+                        if (!active) return;
+                        if (res.ok && (data?.settled || data?.alreadyPaid)) {
+                            setInfinitePayReturnStatus({
+                                type: 'success',
+                                message: `Pagamento confirmado para o pedido ${data.orderNsu}!`,
+                            });
+                        } else if (res.ok) {
+                            setInfinitePayReturnStatus({
+                                type: 'info',
+                                message: `Pedido ${orderNsu} ainda aguarda confirmação do pagamento.`,
+                            });
+                        } else {
+                            setInfinitePayReturnStatus({
+                                type: 'error',
+                                message: data?.error || 'Não foi possível confirmar o retorno do pagamento.',
+                            });
+                        }
+                    })
+                    .catch(() => {
+                        if (active) {
+                            setInfinitePayReturnStatus({
+                                type: 'error',
+                                message: 'Erro de conexão ao confirmar pagamento.',
+                            });
+                        }
+                    });
+            }
+        }
+        return () => {
+            active = false;
         };
     }, []);
 
@@ -726,6 +800,92 @@ export default function CartPage() {
         }
     };
 
+    const handleInfinitePayCheckout = async () => {
+        if (!infinitePayEnabled || isInfinitePayLoading || isCheckingOutRef.current) return;
+        setInfinitePayFallbackMsg(null);
+
+        if (items.length === 0) return;
+        if (hasUnavailableItems) {
+            showToast('Remova os itens indisponíveis antes de continuar.', 'error');
+            return;
+        }
+        if (!clientName.trim()) {
+            showToast('Por favor, preencha seu nome para continuar.', 'error');
+            return;
+        }
+        if (!infinitePayEmail.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(infinitePayEmail.trim())) {
+            showToast('Informe um e-mail válido para o pagamento online.', 'error');
+            return;
+        }
+        if (country === 'BR') {
+            if (!clientCpf.trim() || !isValidCpf(clientCpf)) {
+                showToast('Informe um CPF válido para continuar.', 'error');
+                return;
+            }
+        }
+        const hasShippingAddress = country === 'BR' ? cep.length === 8 : cep.length >= 3;
+        if (hasShippingAddress && !selectedShipping) {
+            showToast('Calcule e selecione uma opção de frete antes de continuar.', 'error');
+            return;
+        }
+
+        isCheckingOutRef.current = true;
+        setIsInfinitePayLoading(true);
+        try {
+            const shippingAmount = selectedShipping ? (parseShippingPrice(selectedShipping) ?? 0) : 0;
+            const response = await fetch('/api/checkout/infinitepay', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    itens: items,
+                    clienteNome: clientName.trim(),
+                    clienteEmail: infinitePayEmail.trim(),
+                    clienteTelefone: infinitePayPhone.trim(),
+                    clienteCpf: clientCpf.trim() || undefined,
+                    cupomCodigo: appliedCoupon?.codigo || null,
+                    frete: shippingAmount,
+                    enderecoEntrega: hasShippingAddress
+                        ? {
+                              ...endereco,
+                              cep,
+                              pais: country === 'BR' ? 'Brasil' : country,
+                              freteEscolhido: selectedShipping?.name,
+                              prazoDias: selectedShipping
+                                  ? selectedShipping.custom_delivery_time ?? selectedShipping.delivery_time
+                                  : undefined,
+                          }
+                        : null,
+                }),
+            });
+
+            const data = await response.json();
+            if (!response.ok) {
+                throw new Error(data?.error || 'Não foi possível gerar o link InfinitePay.');
+            }
+            if (data?.fallbackToWhatsApp) {
+                const msg =
+                    data.message ||
+                    'Este carrinho deve ser finalizado pelo WhatsApp para preservar o preço exato de Pix e frete.';
+                setInfinitePayFallbackMsg(msg);
+                showToast(msg, 'info');
+                return;
+            }
+            if (typeof data?.checkoutUrl === 'string' && data.checkoutUrl) {
+                window.location.href = data.checkoutUrl;
+                return;
+            }
+            throw new Error('Link de pagamento não retornado pelo servidor.');
+        } catch (error) {
+            showToast(
+                error instanceof Error ? error.message : 'Erro ao iniciar pagamento online.',
+                'error'
+            );
+        } finally {
+            isCheckingOutRef.current = false;
+            setIsInfinitePayLoading(false);
+        }
+    };
+
     if (!mounted || (loading && items.length > 0 && products.length === 0)) {
         return (
             <div style={{ width: '100%', maxWidth: '1200px', margin: '0 auto', padding: '40px 15px', boxSizing: 'border-box' }}>
@@ -1239,6 +1399,122 @@ export default function CartPage() {
                             ? 'REMOVA ITENS INDISPONÍVEIS'
                             : (isCheckingOut ? 'VALIDANDO PEDIDO...' : 'FINALIZAR PEDIDO NO ZAP')}
                     </motion.button>
+
+                    {infinitePayReturnStatus && (
+                        <div
+                            role="status"
+                            style={{
+                                marginTop: '12px',
+                                padding: '12px',
+                                borderRadius: '6px',
+                                border: '1px solid #444',
+                                backgroundColor:
+                                    infinitePayReturnStatus.type === 'success'
+                                        ? 'rgba(40, 167, 69, 0.15)'
+                                        : infinitePayReturnStatus.type === 'error'
+                                            ? 'rgba(220, 53, 69, 0.15)'
+                                            : 'rgba(255, 193, 7, 0.12)',
+                                color: '#f4f4f5',
+                                fontSize: '0.85rem',
+                                lineHeight: '1.4',
+                            }}
+                        >
+                            {infinitePayReturnStatus.message}
+                        </div>
+                    )}
+
+                    {infinitePayEnabled && (
+                        <div
+                            style={{
+                                marginTop: '14px',
+                                paddingTop: '14px',
+                                borderTop: '1px solid #333',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '10px',
+                            }}
+                        >
+                            <input
+                                type="email"
+                                value={infinitePayEmail}
+                                onChange={(e) => setInfinitePayEmail(e.target.value)}
+                                placeholder="E-mail para pagamento online (InfinitePay)"
+                                aria-label="E-mail para pagamento online"
+                                style={{
+                                    width: '100%',
+                                    padding: '10px 12px',
+                                    borderRadius: '6px',
+                                    border: '1px solid #444',
+                                    backgroundColor: '#1a1a1a',
+                                    color: '#fff',
+                                    fontSize: '0.9rem',
+                                    boxSizing: 'border-box',
+                                }}
+                            />
+                            <input
+                                type="tel"
+                                value={infinitePayPhone}
+                                onChange={(e) => setInfinitePayPhone(e.target.value)}
+                                placeholder="WhatsApp / Telefone (opcional)"
+                                aria-label="Telefone para pagamento online"
+                                style={{
+                                    width: '100%',
+                                    padding: '10px 12px',
+                                    borderRadius: '6px',
+                                    border: '1px solid #444',
+                                    backgroundColor: '#1a1a1a',
+                                    color: '#fff',
+                                    fontSize: '0.9rem',
+                                    boxSizing: 'border-box',
+                                }}
+                            />
+                            {infinitePayFallbackMsg && (
+                                <div
+                                    role="alert"
+                                    style={{
+                                        padding: '10px 12px',
+                                        borderRadius: '6px',
+                                        border: '1px solid #f59e0b',
+                                        backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                                        color: '#fde68a',
+                                        fontSize: '0.82rem',
+                                        lineHeight: '1.4',
+                                    }}
+                                >
+                                    {infinitePayFallbackMsg} Use o botão{' '}
+                                    <strong>FINALIZAR PEDIDO NO ZAP</strong> acima para manter o valor exato.
+                                </div>
+                            )}
+                            <button
+                                type="button"
+                                onClick={handleInfinitePayCheckout}
+                                disabled={isInfinitePayLoading || isCheckingOut || hasUnavailableItems}
+                                style={{
+                                    width: '100%',
+                                    padding: '14px',
+                                    backgroundColor: '#2563eb',
+                                    color: '#ffffff',
+                                    border: 'none',
+                                    borderRadius: '6px',
+                                    fontSize: '0.95rem',
+                                    fontWeight: 'bold',
+                                    cursor:
+                                        isInfinitePayLoading || isCheckingOut || hasUnavailableItems
+                                            ? 'not-allowed'
+                                            : 'pointer',
+                                    opacity:
+                                        isInfinitePayLoading || isCheckingOut || hasUnavailableItems
+                                            ? 0.65
+                                            : 1,
+                                    boxSizing: 'border-box',
+                                }}
+                            >
+                                {isInfinitePayLoading
+                                    ? 'GERANDO LINK INFINITEPAY...'
+                                    : 'PAGAR ONLINE (PIX / CARTÃO)'}
+                            </button>
+                        </div>
+                    )}
 
                     <div style={{ display: 'flex', justifyContent: 'space-around', marginTop: '20px', color: '#a1a1aa' }}>
                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '5px', fontSize: '0.75rem' }}>

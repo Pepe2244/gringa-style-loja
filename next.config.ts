@@ -1,11 +1,22 @@
 import type { NextConfig } from "next";
 
 const isDevelopment = process.env.NODE_ENV !== "production";
-const cspConnectSrc = "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://www.google-analytics.com https://analytics.google.com https://*.google.com https://*.doubleclick.net https://stats.g.doubleclick.net https://*.clarity.ms https://*.ahrefs.com https://*.cloudflareinsights.com https://pub-564d2f4b7a4d46f0a354513cc782519c.r2.dev https://viacep.com.br https://api.indexnow.org;";
+const localSupabaseConnect = (() => {
+  const rawUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  if (!rawUrl || !/^http:\/\/(127\.0\.0\.1|localhost):\d{2,5}$/.test(rawUrl)) return "";
+  return ` ${rawUrl} ${rawUrl.replace(/^http:/, "ws:")}`;
+})();
+const devDistDir = (() => {
+  if (!isDevelopment) return undefined;
+  const rawDir = process.env.NEXT_DIST_DIR?.trim();
+  return rawDir && /^\.next-[a-z0-9-]+$/i.test(rawDir) ? rawDir : undefined;
+})();
+const cspConnectSrc = `connect-src 'self'${localSupabaseConnect} https://*.supabase.co wss://*.supabase.co https://www.google-analytics.com https://analytics.google.com https://*.google.com https://*.doubleclick.net https://stats.g.doubleclick.net https://*.clarity.ms https://*.ahrefs.com https://*.cloudflareinsights.com https://pub-564d2f4b7a4d46f0a354513cc782519c.r2.dev https://viacep.com.br https://api.indexnow.org;`;
 const cspImgSrc = "img-src 'self' data: blob: https:;";
+const upgradeInsecureDirective = localSupabaseConnect ? "" : " upgrade-insecure-requests;";
 const cspValue = isDevelopment
   ? `script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.googletagmanager.com https://analytics.ahrefs.com https://*.clarity.ms https://www.clarity.ms https://c.clarity.ms https://scripts.clarity.ms https://static.cloudflareinsights.com https://cloudflareinsights.com; worker-src 'self' blob:; ${cspConnectSrc} ${cspImgSrc} object-src 'none'; frame-ancestors 'none';`
-  : `script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://analytics.ahrefs.com https://*.clarity.ms https://www.clarity.ms https://c.clarity.ms https://scripts.clarity.ms https://static.cloudflareinsights.com https://cloudflareinsights.com; worker-src 'self' blob:; ${cspConnectSrc} ${cspImgSrc} object-src 'none'; frame-ancestors 'none'; upgrade-insecure-requests;`;
+  : `script-src 'self' 'unsafe-inline' https://www.googletagmanager.com https://analytics.ahrefs.com https://*.clarity.ms https://www.clarity.ms https://c.clarity.ms https://scripts.clarity.ms https://static.cloudflareinsights.com https://cloudflareinsights.com; worker-src 'self' blob:; ${cspConnectSrc} ${cspImgSrc} object-src 'none'; frame-ancestors 'none';${upgradeInsecureDirective}`;
 const r2RemotePattern = (() => {
   const publicUrl = process.env.NEXT_PUBLIC_R2_PUBLIC_URL;
   if (!publicUrl) return null;
@@ -26,11 +37,13 @@ const r2RemotePattern = (() => {
 })();
 
 const nextConfig: NextConfig = {
+  ...(devDistDir ? { distDir: devDistDir } : {}),
   env: {
     NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://evgabdhvekmdhfvzteow.supabase.co',
     NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImV2Z2FiZGh2ZWttZGhmdnp0ZW93Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODcxNDIzNTgsImV4cCI6MjEwMjcxODM1OH0.oy3G65gw5cWvljjyt0LoZSXk7cnzEQ2BJ9IYtuHtnck',
   },
   trailingSlash: false,
+  outputFileTracingExcludes: { '*': ['./.temp/**', '.temp/**'] },
   poweredByHeader: false,
   compress: true,
 
