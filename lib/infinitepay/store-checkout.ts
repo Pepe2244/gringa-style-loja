@@ -14,6 +14,7 @@ import {
     deriveCatalogPixDiscountPercent,
 } from './pricing.ts';
 import type { InfinitePayStoreCheckoutConfig } from './config.ts';
+import type { QuotedPackageData } from './shipping-validation.ts';
 import type {
     InfinitePayClient,
     InfinitePayCreateLinkRequest,
@@ -40,6 +41,24 @@ export interface StoreShippingSelection {
     priceCents: number;
     isEstimate: boolean;
     prazoDias?: number | null;
+    carrier?: string | null;
+    serviceCode?: '1' | '2' | null;
+    tariffSource?: 'superfrete' | 'explicit_rule' | 'fallback' | null;
+    freeShippingRule?: string | null;
+    quotedPackage?: QuotedPackageData | null;
+}
+
+export interface StoreQuotedShippingMetadata {
+    carrier: string;
+    service_code: '1' | '2' | null;
+    service_name: string;
+    price_cents: number;
+    price_reais: number;
+    delivery_time_days: number | null;
+    tariff_source: 'superfrete' | 'explicit_rule' | 'fallback';
+    free_shipping_rule: string | null;
+    quoted_package: QuotedPackageData | null;
+    quoted_at: string;
 }
 
 export interface StoreInfinitePayMetadata {
@@ -134,6 +153,7 @@ export interface StorePricingEvaluation {
         | 'ok_with_pix_discount'
         | 'ok_same_price'
         | 'shipping_estimate'
+        | 'shipping_not_confirmed'
         | 'below_minimum_amount'
         | 'pix_discount_unrepresentable'
         | 'api_key_required_for_pix_discount'
@@ -441,7 +461,7 @@ export function evaluateInfinitePayCartPricing(params: {
         lineItems,
     };
 
-    if (params.shipping.isEstimate) {
+    if (params.shipping.isEstimate || params.shipping.tariffSource === 'fallback') {
         return {
             ...baseResult,
             eligible: false,
@@ -449,6 +469,18 @@ export function evaluateInfinitePayCartPricing(params: {
             reason: 'shipping_estimate',
             message:
                 'O frete está em modo estimado e precisa de confirmação antes do pagamento online. Conclua pelo WhatsApp para manter o valor exato.',
+            pixDiscountPercent: null,
+        };
+    }
+
+    if (shippingCents <= 0 && !params.shipping.freeShippingRule) {
+        return {
+            ...baseResult,
+            eligible: false,
+            fallbackToWhatsApp: true,
+            reason: 'shipping_not_confirmed',
+            message:
+                'O frete precisa ser validado por PAC ou SEDEX antes da cobrança online. Calcule o frete ou conclua pelo WhatsApp.',
             pixDiscountPercent: null,
         };
     }
@@ -709,6 +741,21 @@ export async function createStoreInfinitePayCheckout(params: {
         valid_until: validUntil,
     };
 
+    const quotedShippingMeta: StoreQuotedShippingMetadata = {
+        carrier: params.shipping.carrier || (params.shipping.freeShippingRule ? 'Regra Explícita' : 'Correios'),
+        service_code: params.shipping.serviceCode ?? null,
+        service_name: params.shipping.name,
+        price_cents: pricing.shippingCents,
+        price_reais: roundCurrency(pricing.shippingCents / 100),
+        delivery_time_days: params.shipping.prazoDias ?? null,
+        tariff_source:
+            params.shipping.tariffSource ??
+            (params.shipping.freeShippingRule ? 'explicit_rule' : 'superfrete'),
+        free_shipping_rule: params.shipping.freeShippingRule ?? null,
+        quoted_package: params.shipping.quotedPackage ?? null,
+        quoted_at: new Date(now).toISOString(),
+    };
+
     const orderRecord: StoreOrderRecord = {
         codigo_pedido: orderNsu,
         cliente_nome: clienteNome,
@@ -719,6 +766,7 @@ export async function createStoreInfinitePayCheckout(params: {
             ...(trimmedCpf ? { cpf: trimmedCpf } : {}),
             freteEscolhido: params.shipping.name,
             ...(params.shipping.prazoDias != null ? { prazoDias: params.shipping.prazoDias } : {}),
+            frete_cotado: quotedShippingMeta,
             infinitepay_checkout: metadata,
         },
         itens: pricing.lineItems,

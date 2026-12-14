@@ -86,6 +86,15 @@ export default function CartPage() {
     const [infinitePayEmail, setInfinitePayEmail] = useState('');
     const [infinitePayPhone, setInfinitePayPhone] = useState('');
     const [infinitePayFallbackMsg, setInfinitePayFallbackMsg] = useState<string | null>(null);
+    const [infinitePayReconfirmMsg, setInfinitePayReconfirmMsg] = useState<string | null>(null);
+    const [infinitePayConfirmedQuote, setInfinitePayConfirmedQuote] = useState<{
+        fingerprint: string;
+        shippingCents: number;
+        cardTotalCents: number;
+        pixTotalCents: number;
+        serviceName: string;
+        deliveryTimeDays: number;
+    } | null>(null);
     const [infinitePayReturnStatus, setInfinitePayReturnStatus] = useState<{
         type: 'success' | 'info' | 'error';
         message: string;
@@ -95,6 +104,7 @@ export default function CartPage() {
     const [qtyDrafts, setQtyDrafts] = useState<Record<number, string>>({});
 
     const isCheckingOutRef = useRef(false);
+    const skipNextQuoteResetRef = useRef(false);
     const cepAbortControllerRef = useRef<AbortController | null>(null);
     const shippingAbortControllerRef = useRef<AbortController | null>(null);
     const keepItemBtnRef = useRef<HTMLButtonElement>(null);
@@ -800,6 +810,16 @@ export default function CartPage() {
         }
     };
 
+    useEffect(() => {
+        if (skipNextQuoteResetRef.current) {
+            skipNextQuoteResetRef.current = false;
+            return;
+        }
+        setInfinitePayConfirmedQuote(null);
+        setInfinitePayReconfirmMsg(null);
+        setInfinitePayFallbackMsg(null);
+    }, [cep, country, items, appliedCoupon, selectedShipping]);
+
     const handleInfinitePayCheckout = async () => {
         if (!infinitePayEnabled || isInfinitePayLoading || isCheckingOutRef.current) return;
         setInfinitePayFallbackMsg(null);
@@ -817,22 +837,53 @@ export default function CartPage() {
             showToast('Informe um e-mail válido para o pagamento online.', 'error');
             return;
         }
-        if (country === 'BR') {
-            if (!clientCpf.trim() || !isValidCpf(clientCpf)) {
-                showToast('Informe um CPF válido para continuar.', 'error');
-                return;
-            }
-        }
-        const hasShippingAddress = country === 'BR' ? cep.length === 8 : cep.length >= 3;
-        if (hasShippingAddress && !selectedShipping) {
-            showToast('Calcule e selecione uma opção de frete antes de continuar.', 'error');
+        if (country !== 'BR') {
+            setInfinitePayFallbackMsg(
+                'O pagamento online atende apenas envios nacionais via PAC ou SEDEX. Conclua envios internacionais pelo WhatsApp.'
+            );
             return;
         }
+        if (!clientCpf.trim() || !isValidCpf(clientCpf)) {
+            showToast('Informe um CPF válido para continuar.', 'error');
+            return;
+        }
+        const cleanCep = cep.replace(/\D/g, '');
+        if (
+            cleanCep.length !== 8 ||
+            !endereco.rua.trim() ||
+            !endereco.numero.trim() ||
+            !endereco.bairro.trim() ||
+            !endereco.cidade.trim() ||
+            !/^[A-Za-z]{2}$/.test(endereco.estado.trim())
+        ) {
+            setInfinitePayFallbackMsg(
+                'Preencha CEP (8 dígitos), rua, número, bairro, cidade e UF completos para calcular o frete do pagamento online.'
+            );
+            return;
+        }
+        if (!selectedShipping || selectedShipping.is_estimate) {
+            setInfinitePayFallbackMsg(
+                selectedShipping?.is_estimate
+                    ? 'Este CEP está com frete estimado e precisa de confirmação antes do pagamento online.'
+                    : 'Calcule e selecione uma opção nacional PAC ou SEDEX antes de pagar online.'
+            );
+            return;
+        }
+
+        const shippingAmount = parseShippingPrice(selectedShipping);
+        if (shippingAmount === null || shippingAmount <= 0) {
+            setInfinitePayFallbackMsg(
+                'Frete confirmado ausente ou zerado. Recalcule o frete PAC/SEDEX ou finalize pelo WhatsApp.'
+            );
+            return;
+        }
+
+        const confirmedShippingCents =
+            infinitePayConfirmedQuote?.shippingCents ?? Math.round(shippingAmount * 100);
 
         isCheckingOutRef.current = true;
         setIsInfinitePayLoading(true);
         try {
-            const shippingAmount = selectedShipping ? (parseShippingPrice(selectedShipping) ?? 0) : 0;
             const response = await fetch('/api/checkout/infinitepay', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -843,32 +894,100 @@ export default function CartPage() {
                     clienteTelefone: infinitePayPhone.trim(),
                     clienteCpf: clientCpf.trim() || undefined,
                     cupomCodigo: appliedCoupon?.codigo || null,
-                    frete: shippingAmount,
-                    enderecoEntrega: hasShippingAddress
+                    frete: Number((confirmedShippingCents / 100).toFixed(2)),
+                    freteConfirmadoCentavos: confirmedShippingCents,
+                    freteServicoId: selectedShipping.id,
+                    ...(infinitePayConfirmedQuote
                         ? {
-                              ...endereco,
-                              cep,
-                              pais: country === 'BR' ? 'Brasil' : country,
-                              freteEscolhido: selectedShipping?.name,
-                              prazoDias: selectedShipping
-                                  ? selectedShipping.custom_delivery_time ?? selectedShipping.delivery_time
-                                  : undefined,
+                              shippingQuoteFingerprint: infinitePayConfirmedQuote.fingerprint,
+                              totalConfirmadoCentavos: infinitePayConfirmedQuote.cardTotalCents,
+                              pixTotalConfirmadoCentavos: infinitePayConfirmedQuote.pixTotalCents,
                           }
-                        : null,
+                        : {}),
+                    enderecoEntrega: {
+                        ...endereco,
+                        cep: cleanCep,
+                        pais: 'Brasil',
+                        freteEscolhido:
+                            infinitePayConfirmedQuote?.serviceName ?? selectedShipping.name,
+                        prazoDias:
+                            infinitePayConfirmedQuote?.deliveryTimeDays ??
+                            (selectedShipping.custom_delivery_time ??
+                                selectedShipping.delivery_time),
+                    },
                 }),
             });
 
             const data = await response.json();
-            if (!response.ok) {
-                throw new Error(data?.error || 'Não foi possível gerar o link InfinitePay.');
+            if (response.status === 409 && data?.reconfirmationRequired && data?.updatedShipping) {
+                const updated = data.updatedShipping as {
+                    id: number;
+                    name: string;
+                    priceReais: number;
+                    priceCents: number;
+                    deliveryTimeDays: number;
+                    fingerprint: string;
+                };
+                const rawAvailable = Array.isArray(data.availableShippingOptions)
+                    ? (data.availableShippingOptions as Array<{
+                          id: number;
+                          name: string;
+                          priceReais: number;
+                          deliveryTimeDays: number;
+                      }>)
+                    : [];
+                const mappedOptions: ShippingOption[] = rawAvailable.map((opt) => ({
+                    id: opt.id,
+                    name: opt.name,
+                    price: opt.priceReais.toFixed(2),
+                    delivery_time: opt.deliveryTimeDays,
+                    is_estimate: false,
+                }));
+                const nextSelected =
+                    mappedOptions.find((opt) => opt.id === updated.id) ?? {
+                        id: updated.id,
+                        name: updated.name,
+                        price: updated.priceReais.toFixed(2),
+                        delivery_time: updated.deliveryTimeDays,
+                        is_estimate: false,
+                    };
+
+                skipNextQuoteResetRef.current = true;
+                if (mappedOptions.length > 0) {
+                    setShippingOptions(mappedOptions);
+                }
+                setSelectedShipping(nextSelected);
+
+                const cardTotalCents = Number(data.expectedCardTotalCents ?? 0);
+                const pixTotalCents = Number(data.expectedPixTotalCents ?? cardTotalCents);
+                setInfinitePayConfirmedQuote({
+                    fingerprint: updated.fingerprint,
+                    shippingCents: updated.priceCents,
+                    cardTotalCents,
+                    pixTotalCents,
+                    serviceName: updated.name,
+                    deliveryTimeDays: updated.deliveryTimeDays,
+                });
+
+                const msg =
+                    data.message ||
+                    `O frete foi atualizado para R$ ${updated.priceReais.toFixed(2).replace('.', ',')}. Confira o novo total e clique novamente para confirmar.`;
+                setInfinitePayReconfirmMsg(msg);
+                showToast(msg, 'info');
+                return;
             }
             if (data?.fallbackToWhatsApp) {
+                setInfinitePayConfirmedQuote(null);
+                setInfinitePayReconfirmMsg(null);
                 const msg =
                     data.message ||
                     'Este carrinho deve ser finalizado pelo WhatsApp para preservar o preço exato de Pix e frete.';
                 setInfinitePayFallbackMsg(msg);
                 showToast(msg, 'info');
                 return;
+            }
+            if (!response.ok) {
+                throw new Error(data?.error || 'Não foi possível gerar o link InfinitePay.');
             }
             if (typeof data?.checkoutUrl === 'string' && data.checkoutUrl) {
                 window.location.href = data.checkoutUrl;
@@ -1468,6 +1587,22 @@ export default function CartPage() {
                                     boxSizing: 'border-box',
                                 }}
                             />
+                            {infinitePayReconfirmMsg && (
+                                <div
+                                    role="status"
+                                    style={{
+                                        padding: '10px 12px',
+                                        borderRadius: '6px',
+                                        border: '1px solid #38bdf8',
+                                        backgroundColor: 'rgba(56, 189, 248, 0.12)',
+                                        color: '#e0f2fe',
+                                        fontSize: '0.82rem',
+                                        lineHeight: '1.4',
+                                    }}
+                                >
+                                    {infinitePayReconfirmMsg}
+                                </div>
+                            )}
                             {infinitePayFallbackMsg && (
                                 <div
                                     role="alert"
@@ -1511,7 +1646,9 @@ export default function CartPage() {
                             >
                                 {isInfinitePayLoading
                                     ? 'GERANDO LINK INFINITEPAY...'
-                                    : 'PAGAR ONLINE (PIX / CARTÃO)'}
+                                    : infinitePayConfirmedQuote
+                                      ? 'CONFIRMAR NOVO TOTAL E PAGAR ONLINE'
+                                      : 'PAGAR ONLINE (PIX / CARTÃO)'}
                             </button>
                         </div>
                     )}

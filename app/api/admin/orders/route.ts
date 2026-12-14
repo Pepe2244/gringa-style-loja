@@ -19,7 +19,7 @@ export async function GET() {
         const { data, error } = await client
             .from('pedidos')
             .select(
-                'id, created_at, codigo_pedido, cliente_nome, cliente_email, total, metodo_pagamento, status_pagamento, endereco_entrega'
+                'id, created_at, codigo_pedido, cliente_nome, cliente_email, frete, total, metodo_pagamento, status_pagamento, endereco_entrega'
             )
             .order('id', { ascending: false })
             .limit(50);

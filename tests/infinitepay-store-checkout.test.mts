@@ -273,7 +273,13 @@ test('Case 1A: approved Pix (real reference amount=200, paid_amount=190) settles
         repository,
         client,
         products: [PIX_190_REF_PRODUCT],
-        shipping: { name: 'Retirada', priceCents: 0, isEstimate: false, prazoDias: 0 },
+        shipping: {
+            name: 'Retirada',
+            priceCents: 0,
+            isEstimate: false,
+            prazoDias: 0,
+            freeShippingRule: 'test_reference_fixture',
+        },
         redirectOrigin: 'https://gringastylebr.com.br',
         now: fixedNow,
         generateOrderNsu: () => 'GS-STORE-REF-190',
@@ -449,7 +455,12 @@ test('Case 2A: duplicate and concurrent webhooks never settle twice and reject c
         repository: racingRepo,
         client,
         products: [PIX_190_REF_PRODUCT],
-        shipping: { name: 'Retirada', priceCents: 0, isEstimate: false },
+        shipping: {
+            name: 'Retirada',
+            priceCents: 0,
+            isEstimate: false,
+            freeShippingRule: 'test_reference_fixture',
+        },
         generateOrderNsu: () => 'GS-STORE-DUP-1',
     });
 
@@ -551,7 +562,12 @@ test('Case 2B: divergent amounts, wrong capture method or paid=false keep order 
             repository,
             client,
             products: [PIX_190_REF_PRODUCT],
-            shipping: { name: 'Retirada', priceCents: 0, isEstimate: false },
+            shipping: {
+                name: 'Retirada',
+                priceCents: 0,
+                isEstimate: false,
+                freeShippingRule: 'test_reference_fixture',
+            },
             generateOrderNsu: () => orderNsu,
         });
 

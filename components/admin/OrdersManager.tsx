@@ -11,16 +11,37 @@ interface InfinitePayMetaSummary {
     expected_card_total_cents?: number | null;
 }
 
+interface QuotedShippingSummary {
+    carrier?: string | null;
+    service_code?: string | null;
+    service_name?: string | null;
+    price_cents?: number | null;
+    price_reais?: number | null;
+    delivery_time_days?: number | null;
+    tariff_source?: string | null;
+    quoted_package?: {
+        origin_cep?: string;
+        weight_kg?: number;
+        length_cm?: number;
+        width_cm?: number;
+        height_cm?: number;
+        total_units?: number;
+    } | null;
+}
+
 interface AdminOrderRow {
     id: number;
     created_at: string;
     codigo_pedido: string | null;
     cliente_nome: string;
     cliente_email: string | null;
+    frete?: number | null;
     total: number;
     metodo_pagamento: string;
     status_pagamento: string;
     endereco_entrega?: {
+        freteEscolhido?: string | null;
+        frete_cotado?: QuotedShippingSummary | null;
         infinitepay_checkout?: InfinitePayMetaSummary | null;
     } | null;
 }
@@ -102,6 +123,7 @@ export default function OrdersManager() {
                                 <th style={{ padding: '12px' }}>Código</th>
                                 <th style={{ padding: '12px' }}>Cliente</th>
                                 <th style={{ padding: '12px' }}>Método</th>
+                                <th style={{ padding: '12px' }}>Frete / Pacote</th>
                                 <th style={{ padding: '12px' }}>Total</th>
                                 <th style={{ padding: '12px' }}>Status</th>
                                 <th style={{ padding: '12px' }}>Confirmação InfinitePay</th>
@@ -110,6 +132,8 @@ export default function OrdersManager() {
                         <tbody>
                             {orders.map((order) => {
                                 const ip = order.endereco_entrega?.infinitepay_checkout;
+                                const quotedShipping = order.endereco_entrega?.frete_cotado;
+                                const quotedPkg = quotedShipping?.quoted_package;
                                 const isPaid = order.status_pagamento === 'pago';
                                 return (
                                     <tr key={order.id} style={{ borderBottom: '1px solid #27272a' }}>
@@ -125,6 +149,33 @@ export default function OrdersManager() {
                                             )}
                                         </td>
                                         <td style={{ padding: '12px' }}>{order.metodo_pagamento}</td>
+                                        <td style={{ padding: '12px', fontSize: '0.8rem', color: '#d4d4d8' }}>
+                                            {quotedShipping ? (
+                                                <div>
+                                                    <div style={{ fontWeight: 600 }}>
+                                                        {quotedShipping.carrier || 'Correios'} ·{' '}
+                                                        {quotedShipping.service_name ||
+                                                            order.endereco_entrega?.freteEscolhido ||
+                                                            '—'}
+                                                    </div>
+                                                    <div style={{ color: '#a1a1aa' }}>
+                                                        {quotedShipping.price_cents != null
+                                                            ? formatMoneyBrl(quotedShipping.price_cents / 100)
+                                                            : formatMoneyBrl(Number(order.frete ?? 0))}
+                                                        {quotedPkg
+                                                            ? ` · ${quotedPkg.length_cm}x${quotedPkg.width_cm}x${quotedPkg.height_cm}cm · ${quotedPkg.weight_kg}kg`
+                                                            : ''}
+                                                    </div>
+                                                </div>
+                                            ) : order.endereco_entrega?.freteEscolhido ? (
+                                                <span>
+                                                    {order.endereco_entrega.freteEscolhido} ·{' '}
+                                                    {formatMoneyBrl(Number(order.frete ?? 0))}
+                                                </span>
+                                            ) : (
+                                                <span style={{ color: '#71717a' }}>—</span>
+                                            )}
+                                        </td>
                                         <td style={{ padding: '12px', fontWeight: 600 }}>
                                             {formatMoneyBrl(order.total)}
                                         </td>

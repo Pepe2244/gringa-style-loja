@@ -2,28 +2,28 @@ import { NextResponse } from 'next/server';
 import { getActiveCampaign } from '@/lib/campaign-service';
 import {
     aggregateCartItems,
-    roundCurrency,
     type CouponForCheckout,
 } from '@/lib/checkout-pricing';
 import { createHttpInfinitePayClient } from '@/lib/infinitepay/client';
 import { resolveInfinitePayStoreConfig } from '@/lib/infinitepay/config';
 import {
+    DEFAULT_ONLINE_ORIGIN_CEP,
+    normalizeCepDigits,
+    validateOnlineCheckoutShipping,
+    type ProductShippingDimensionsInput,
+} from '@/lib/infinitepay/shipping-validation';
+import {
     createStoreInfinitePayCheckout,
+    evaluateInfinitePayCartPricing,
     StoreCheckoutError,
-    toStoreCents,
     type StorePricedProduct,
-    type StoreShippingSelection,
 } from '@/lib/infinitepay/store-checkout';
 import { createSupabaseStoreOrderRepository } from '@/lib/infinitepay/supabase-order-repo';
+import { createLiveSuperFreteQuoteFetcher } from '@/lib/infinitepay/superfrete-live';
 import { PilotCheckoutError } from '@/lib/infinitepay/types';
 import { resolveProductPurchaseEligibility } from '@/lib/merchant';
+import { readApprovedLogistics } from '@/lib/merchant-rc/logistics-evidence-store';
 import { isColumnMissingError } from '@/lib/product-service';
-import {
-    parseShippingOptionPrice,
-    quoteShipping,
-    ShippingInputError,
-    type ShippingQuoteOption,
-} from '@/lib/shipping';
 import { createSupabaseAdminClient } from '@/lib/supabase-admin';
 
 export const dynamic = 'force-dynamic';
@@ -74,17 +74,28 @@ export async function POST(request: Request) {
         let { data: products, error: productsError } = await adminClient
             .from('produtos')
             .select(
-                'id, nome, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, em_estoque, availability, availability_date, variants'
+                'id, nome, preco, preco_promocional, preco_pix, inicio_promocao, fim_promocao, em_estoque, availability, availability_date, variants, weight, shipping_length, shipping_width, shipping_height, shipping_mode, shipping_rate'
             )
             .in('id', productIds);
 
         if (productsError && isColumnMissingError(productsError)) {
             const fallback = await adminClient
                 .from('produtos')
-                .select('id, nome, preco, preco_promocional, preco_pix, em_estoque, variants')
+                .select(
+                    'id, nome, preco, preco_promocional, preco_pix, em_estoque, variants, weight, shipping_length, shipping_width, shipping_height'
+                )
                 .in('id', productIds);
             products = fallback.data as typeof products;
             productsError = fallback.error;
+        }
+
+        if (productsError && isColumnMissingError(productsError)) {
+            const minimalFallback = await adminClient
+                .from('produtos')
+                .select('id, nome, preco, preco_promocional, preco_pix, em_estoque, variants')
+                .in('id', productIds);
+            products = minimalFallback.data as typeof products;
+            productsError = minimalFallback.error;
         }
 
         if (productsError) {
@@ -190,14 +201,6 @@ export async function POST(request: Request) {
             couponRecord = coupon as CouponForCheckout;
         }
 
-        const parsedFrete = Number(input.frete ?? 0);
-        if (!Number.isFinite(parsedFrete) || parsedFrete < 0 || parsedFrete > 10_000) {
-            return NextResponse.json(
-                { error: 'Valor de frete inválido.' },
-                { status: 400, headers: NO_STORE_HEADERS }
-            );
-        }
-
         const rawEndereco =
             input.enderecoEntrega &&
             typeof input.enderecoEntrega === 'object' &&
@@ -205,74 +208,116 @@ export async function POST(request: Request) {
                 ? (input.enderecoEntrega as Record<string, unknown>)
                 : null;
 
-        const freteEscolhido =
-            typeof rawEndereco?.freteEscolhido === 'string'
-                ? rawEndereco.freteEscolhido.trim()
-                : '';
-        const cepEntrega =
-            typeof rawEndereco?.cep === 'string' ? rawEndereco.cep.trim() : '';
-        const paisEntrega =
-            typeof rawEndereco?.pais === 'string' ? rawEndereco.pais.trim() : 'BR';
+        const parsedFreteReais =
+            input.frete != null && Number.isFinite(Number(input.frete))
+                ? Number(input.frete)
+                : null;
+        const confirmedShippingCents =
+            input.freteConfirmadoCentavos != null &&
+            Number.isFinite(Number(input.freteConfirmadoCentavos))
+                ? Math.round(Number(input.freteConfirmadoCentavos))
+                : parsedFreteReais !== null
+                  ? Math.round(parsedFreteReais * 100)
+                  : null;
+        const confirmedCardTotalCents =
+            input.totalConfirmadoCentavos != null &&
+            Number.isFinite(Number(input.totalConfirmadoCentavos))
+                ? Math.round(Number(input.totalConfirmadoCentavos))
+                : null;
+        const confirmedPixTotalCents =
+            input.pixTotalConfirmadoCentavos != null &&
+            Number.isFinite(Number(input.pixTotalConfirmadoCentavos))
+                ? Math.round(Number(input.pixTotalConfirmadoCentavos))
+                : null;
+        const shippingQuoteFingerprint =
+            typeof input.shippingQuoteFingerprint === 'string'
+                ? input.shippingQuoteFingerprint
+                : null;
 
-        let shippingSelection: StoreShippingSelection = {
-            name: freteEscolhido || 'Frete Grátis / Combinar',
-            priceCents: 0,
-            isEstimate: false,
-            prazoDias: 0,
-        };
+        const shippingProductsMap = new Map<number, ProductShippingDimensionsInput>(
+            (products as unknown as ProductShippingDimensionsInput[]).map((p) => [p.id, p])
+        );
+        const standardOriginCep =
+            normalizeCepDigits(process.env.SHIPPING_ORIGIN_CEP) || DEFAULT_ONLINE_ORIGIN_CEP;
+        const masksOriginCep =
+            normalizeCepDigits(process.env.SHIPPING_MASKS_ORIGIN_CEP) || standardOriginCep;
 
-        if (freteEscolhido && cepEntrega) {
-            let shippingOptions: ShippingQuoteOption[];
-            try {
-                shippingOptions = await quoteShipping({
-                    to_postal_code: cepEntrega,
-                    country: paisEntrega || 'BR',
-                    items: aggregatedItems.map((item) => ({
-                        produto_id: item.produto_id,
-                        quantidade: item.quantidade,
-                    })),
+        const shippingValidation = await validateOnlineCheckoutShipping({
+            items: aggregatedItems,
+            products: shippingProductsMap,
+            enderecoEntrega: rawEndereco,
+            requestedServiceId: input.freteServicoId,
+            requestedServiceName: rawEndereco?.freteEscolhido,
+            confirmedShippingCents,
+            confirmedCardTotalCents,
+            confirmedPixTotalCents,
+            shippingQuoteFingerprint,
+            loadApprovedLogistics: (ids) => readApprovedLogistics(adminClient, ids),
+            fetchLiveQuotes: createLiveSuperFreteQuoteFetcher({
+                token: process.env.SUPERFRETE_TOKEN,
+            }),
+            standardOriginCep,
+            masksOriginCep,
+            evaluateTotalsForShipping: (candidate) => {
+                const evaluation = evaluateInfinitePayCartPricing({
+                    items: aggregatedItems,
+                    products: products as StorePricedProduct[],
+                    campaign: activeCampaign,
+                    coupon: couponRecord,
+                    shipping: {
+                        name: candidate.name,
+                        priceCents: candidate.priceCents,
+                        isEstimate: false,
+                        prazoDias: candidate.deliveryTimeDays,
+                        carrier: 'Correios',
+                        serviceCode: candidate.serviceCode,
+                        tariffSource: 'superfrete',
+                    },
+                    hasApiKey: Boolean(config.apiKey),
                 });
-            } catch (shippingError) {
-                if (shippingError instanceof ShippingInputError) {
-                    return NextResponse.json(
-                        { error: shippingError.message },
-                        { status: shippingError.status, headers: NO_STORE_HEADERS }
-                    );
-                }
-                throw shippingError;
-            }
+                return {
+                    expectedCardTotalCents: evaluation.expectedCardTotalCents,
+                    expectedPixTotalCents: evaluation.expectedPixTotalCents,
+                    fallbackToWhatsApp: evaluation.fallbackToWhatsApp,
+                    message: evaluation.message,
+                };
+            },
+        });
 
-            const matchedOption = shippingOptions.find((option) => option.name === freteEscolhido);
-            const matchedPrice = parseShippingOptionPrice(matchedOption);
-            if (!matchedOption || matchedPrice === null) {
-                return NextResponse.json(
-                    { error: 'O frete selecionado mudou. Recalcule o frete e tente novamente.' },
-                    { status: 400, headers: NO_STORE_HEADERS }
-                );
-            }
-
-            const serverFreteReais = roundCurrency(matchedPrice);
-            if (Math.abs(serverFreteReais - roundCurrency(parsedFrete)) > 0.009) {
+        if (!shippingValidation.ok) {
+            if (shippingValidation.kind === 'reconfirmation_required') {
                 return NextResponse.json(
                     {
-                        error: `O valor do frete foi atualizado para R$ ${serverFreteReais.toFixed(2).replace('.', ',')}. Recalcule o frete e tente novamente.`,
+                        status: 'reconfirmation_required',
+                        reconfirmationRequired: true,
+                        fallbackToWhatsApp: false,
+                        reason: shippingValidation.reason,
+                        message: shippingValidation.message,
+                        updatedShipping: shippingValidation.updatedShipping,
+                        availableShippingOptions: shippingValidation.availableOptions,
+                        expectedCardTotalCents: shippingValidation.expectedCardTotalCents,
+                        expectedPixTotalCents: shippingValidation.expectedPixTotalCents,
                     },
-                    { status: 400, headers: NO_STORE_HEADERS }
+                    { status: shippingValidation.httpStatus, headers: NO_STORE_HEADERS }
                 );
             }
 
-            shippingSelection = {
-                name: matchedOption.name,
-                priceCents: toStoreCents(serverFreteReais),
-                isEstimate: Boolean(matchedOption.is_estimate),
-                prazoDias: matchedOption.delivery_time,
-            };
-        } else if (parsedFrete > 0) {
             return NextResponse.json(
-                { error: 'Selecione uma opção de frete válida.' },
-                { status: 400, headers: NO_STORE_HEADERS }
+                {
+                    status: 'fallback_whatsapp',
+                    fallbackToWhatsApp: true,
+                    reason: shippingValidation.reason,
+                    message: shippingValidation.message,
+                    ...(shippingValidation.blockedProducts
+                        ? { blockedProducts: shippingValidation.blockedProducts }
+                        : {}),
+                },
+                { status: shippingValidation.httpStatus, headers: NO_STORE_HEADERS }
             );
         }
+
+        const validatedAddress = shippingValidation.address;
+        const validatedShipping = shippingValidation.shipping;
 
         const originHeader = request.headers.get('origin') || new URL(request.url).origin;
 
@@ -292,18 +337,18 @@ export async function POST(request: Request) {
                     typeof input.clienteTelefone === 'string' ? input.clienteTelefone : '',
                 clienteCpf: typeof input.clienteCpf === 'string' ? input.clienteCpf : undefined,
                 cupomCodigo: cleanCouponCode,
-                enderecoEntrega: rawEndereco as {
-                    rua?: string;
-                    numero?: string;
-                    complemento?: string;
-                    bairro?: string;
-                    cidade?: string;
-                    estado?: string;
-                    cep?: string;
-                    pais?: string;
-                    freteEscolhido?: string;
-                    prazoDias?: number;
-                } | null,
+                enderecoEntrega: {
+                    rua: validatedAddress.rua,
+                    numero: validatedAddress.numero,
+                    complemento: validatedAddress.complemento,
+                    bairro: validatedAddress.bairro,
+                    cidade: validatedAddress.cidade,
+                    estado: validatedAddress.estado,
+                    cep: validatedAddress.cep,
+                    pais: 'Brasil',
+                    freteEscolhido: validatedShipping.serviceName,
+                    prazoDias: validatedShipping.deliveryTimeDays,
+                },
             },
             config,
             repository,
@@ -311,7 +356,16 @@ export async function POST(request: Request) {
             products: products as StorePricedProduct[],
             campaign: activeCampaign,
             coupon: couponRecord,
-            shipping: shippingSelection,
+            shipping: {
+                name: validatedShipping.serviceName,
+                priceCents: validatedShipping.priceCents,
+                isEstimate: false,
+                prazoDias: validatedShipping.deliveryTimeDays,
+                carrier: validatedShipping.carrier,
+                serviceCode: validatedShipping.serviceCode,
+                tariffSource: validatedShipping.tariffSource,
+                quotedPackage: validatedShipping.quotedPackage,
+            },
             redirectOrigin: originHeader,
         });
 
