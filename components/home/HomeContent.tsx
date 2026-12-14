@@ -10,13 +10,14 @@ import ProductFilters from '@/components/home/ProductFilters';
 import ProductGrid from '@/components/home/ProductGrid';
 import ProductFAQ from '@/components/home/ProductFAQ';
 import { trackEvent, trackFilterUsage, trackSearchQuery } from '@/utils/analytics';
-import { getSearchableAvailabilityText } from '@/utils/productAvailability';
 
 // IMPORTAÇÕES DINÂMICAS: Cortam drasticamente o JavaScript inicial carregado na tela.
 // Só baixam quando o usuário chega perto delas ou precisa delas.
 const CartRecoveryBanner = dynamic(() => import('@/components/home/CartRecoveryBanner'), { ssr: false });
 const PersonalizedRecommendations = dynamic(() => import('@/components/home/PersonalizedRecommendations'), { ssr: false });
 const DirectPurchaseModal = dynamic(() => import('@/components/modals/DirectPurchaseModal'), { ssr: false });
+
+const PAGE_SIZE = 12;
 
 interface HomeContentProps {
     initialProducts: Product[];
@@ -36,11 +37,24 @@ export default function HomeContent({ initialProducts, categories, diasNovo, ini
     const [hasDiscountOnly, setHasDiscountOnly] = useState(false);
 
     const [page, setPage] = useState(1);
-    const [hasMore, setHasMore] = useState(initialProducts.length === 12);
+    const [hasMore, setHasMore] = useState(initialProducts.length === PAGE_SIZE);
     const [loadingMore, setLoadingMore] = useState(false);
 
     const [debouncedSearchTerm, setDebouncedSearchTerm] = useState(searchTerm);
     const [nowMs, setNowMs] = useState<number | null>(null);
+
+    // Estado da busca/filtros no catálogo inteiro (servidor)
+    const [queryResults, setQueryResults] = useState<Product[]>([]);
+    const [queryTotal, setQueryTotal] = useState(0);
+    const [queryHasMore, setQueryHasMore] = useState(false);
+    const [queryPage, setQueryPage] = useState(1);
+    const [queryLoading, setQueryLoading] = useState(false);
+    const [loadingMoreQuery, setLoadingMoreQuery] = useState(false);
+    const [queryError, setQueryError] = useState<string | null>(null);
+    const [retryTick, setRetryTick] = useState(0);
+
+    const queryAbortControllerRef = useRef<AbortController | null>(null);
+    const queryRequestSeqRef = useRef(0);
 
     useEffect(() => {
         setNowMs(Date.now());
@@ -51,6 +65,10 @@ export default function HomeContent({ initialProducts, categories, diasNovo, ini
     }, []);
 
     useEffect(() => {
+        if (searchTerm.trim() === '') {
+            setDebouncedSearchTerm('');
+            return;
+        }
         const handler = setTimeout(() => {
             setDebouncedSearchTerm(searchTerm);
         }, 300);
@@ -74,27 +92,173 @@ export default function HomeContent({ initialProducts, categories, diasNovo, ini
         return !p.inicio_promocao && !p.fim_promocao && isProductPromoActive(p, 0);
     }, [nowMs, initialActivePromoIds, promoIdSet]);
 
-    useEffect(() => {
-        const trimmed = debouncedSearchTerm.trim();
-        if (trimmed && trimmed !== lastTrackedSearchRef.current) {
-            lastTrackedSearchRef.current = trimmed;
-            trackSearchQuery(trimmed, products.length);
-        } else if (!trimmed) {
-            lastTrackedSearchRef.current = '';
-        }
-    }, [debouncedSearchTerm, products.length]);
+    const trimmedSearch = searchTerm.trim();
+    const trimmedDebouncedSearch = debouncedSearchTerm.trim();
+    const isSearchDebouncing = trimmedSearch !== '' && trimmedSearch !== trimmedDebouncedSearch;
 
-    const normalizeString = (str: string) => {
-        if (!str) return '';
-        return str.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
-    };
+    const isCatalogQueryActive = Boolean(
+        trimmedDebouncedSearch ||
+        selectedCategory !== null ||
+        sortType !== 'padrao' ||
+        priceRange[0] > 0 ||
+        priceRange[1] < 10000 ||
+        inStockOnly ||
+        hasDiscountOnly
+    );
+
+    const buildCatalogSearchParams = useCallback((from: number) => {
+        const params = new URLSearchParams({
+            from: String(from),
+            limit: String(PAGE_SIZE),
+            include_meta: 'true',
+            dias_novo: String(diasNovo),
+        });
+        if (trimmedDebouncedSearch) {
+            params.set('q', trimmedDebouncedSearch);
+        }
+        if (selectedCategory !== null) {
+            params.set('categoria', String(selectedCategory));
+        }
+        if (sortType !== 'padrao') {
+            params.set('ordenar', sortType);
+        }
+        if (priceRange[0] > 0) {
+            params.set('preco_min', String(priceRange[0]));
+        }
+        if (priceRange[1] < 10000) {
+            params.set('preco_max', String(priceRange[1]));
+        }
+        if (inStockOnly) {
+            params.set('apenas_estoque', 'true');
+        }
+        if (hasDiscountOnly) {
+            params.set('apenas_desconto', 'true');
+        }
+        return params;
+    }, [
+        diasNovo,
+        trimmedDebouncedSearch,
+        selectedCategory,
+        sortType,
+        priceRange,
+        inStockOnly,
+        hasDiscountOnly,
+    ]);
+
+    useEffect(() => {
+        queryAbortControllerRef.current?.abort();
+        const requestSeq = ++queryRequestSeqRef.current;
+
+        if (!isCatalogQueryActive) {
+            setQueryLoading(false);
+            setLoadingMoreQuery(false);
+            setQueryError(null);
+            setQueryResults([]);
+            setQueryTotal(0);
+            setQueryHasMore(false);
+            setQueryPage(1);
+            if (!trimmedSearch) {
+                lastTrackedSearchRef.current = '';
+            }
+            return;
+        }
+
+        const controller = new AbortController();
+        queryAbortControllerRef.current = controller;
+        setQueryLoading(true);
+        setLoadingMoreQuery(false);
+        setQueryError(null);
+
+        const params = buildCatalogSearchParams(0);
+
+        fetch(`/api/produtos?${params.toString()}`, {
+            signal: controller.signal,
+            cache: 'no-store',
+        })
+            .then(async (response) => {
+                const payload = await response.json().catch(() => null);
+                if (!response.ok || !payload || !Array.isArray(payload.items)) {
+                    throw new Error(payload?.error || 'Não foi possível consultar o catálogo no momento.');
+                }
+                return payload as { items: Product[]; total: number; hasMore: boolean };
+            })
+            .then((data) => {
+                if (controller.signal.aborted || requestSeq !== queryRequestSeqRef.current) {
+                    return;
+                }
+                setQueryResults(data.items);
+                setQueryTotal(Number(data.total ?? data.items.length));
+                setQueryHasMore(Boolean(data.hasMore));
+                setQueryPage(1);
+                setQueryError(null);
+                setQueryLoading(false);
+
+                if (trimmedDebouncedSearch && trimmedDebouncedSearch !== lastTrackedSearchRef.current) {
+                    lastTrackedSearchRef.current = trimmedDebouncedSearch;
+                    trackSearchQuery(trimmedDebouncedSearch, Number(data.total ?? data.items.length));
+                }
+            })
+            .catch((error) => {
+                if (
+                    controller.signal.aborted ||
+                    requestSeq !== queryRequestSeqRef.current ||
+                    (error instanceof Error && error.name === 'AbortError')
+                ) {
+                    return;
+                }
+                console.error('Erro na busca do catálogo:', error);
+                setQueryResults([]);
+                setQueryTotal(0);
+                setQueryHasMore(false);
+                setQueryError('Falha ao consultar os produtos. Verifique sua conexão e tente novamente.');
+                setQueryLoading(false);
+            });
+
+        return () => {
+            controller.abort();
+        };
+    }, [isCatalogQueryActive, trimmedSearch, trimmedDebouncedSearch, buildCatalogSearchParams, retryTick]);
 
     const handleLoadMore = async () => {
+        if (isCatalogQueryActive) {
+            if (loadingMoreQuery || queryLoading || !queryHasMore) return;
+            const requestSeq = queryRequestSeqRef.current;
+            const from = queryPage * PAGE_SIZE;
+            setLoadingMoreQuery(true);
+            try {
+                const params = buildCatalogSearchParams(from);
+                const response = await fetch(`/api/produtos?${params.toString()}`, {
+                    cache: 'no-store',
+                });
+                const payload = await response.json().catch(() => null);
+                if (!response.ok || !payload || !Array.isArray(payload.items)) {
+                    throw new Error(payload?.error || 'Erro ao carregar mais resultados.');
+                }
+                if (requestSeq !== queryRequestSeqRef.current) {
+                    return;
+                }
+                setQueryResults((prev) => [...prev, ...payload.items]);
+                setQueryTotal(Number(payload.total ?? queryTotal));
+                setQueryHasMore(Boolean(payload.hasMore));
+                setQueryPage((prev) => prev + 1);
+            } catch (error) {
+                if (requestSeq === queryRequestSeqRef.current) {
+                    console.error('Erro ao carregar mais resultados:', error);
+                    showToast('Erro ao carregar mais produtos', 'error');
+                }
+            } finally {
+                if (requestSeq === queryRequestSeqRef.current) {
+                    setLoadingMoreQuery(false);
+                }
+            }
+            return;
+        }
+
         if (loadingMore) return;
         setLoadingMore(true);
-        
-        const from = page * 12;
-        const to = from + 11;
+
+        const from = page * PAGE_SIZE;
+        const to = from + PAGE_SIZE - 1;
 
         try {
             const response = await fetch(`/api/produtos?from=${from}&to=${to}`);
@@ -107,7 +271,7 @@ export default function HomeContent({ initialProducts, categories, diasNovo, ini
             if (Array.isArray(data) && data.length > 0) {
                 setProducts(prev => [...prev, ...data]);
                 setPage(prev => prev + 1);
-                if (data.length < 12) setHasMore(false);
+                if (data.length < PAGE_SIZE) setHasMore(false);
             } else {
                 setHasMore(false);
             }
@@ -119,58 +283,34 @@ export default function HomeContent({ initialProducts, categories, diasNovo, ini
         }
     };
 
-    const filteredProducts = useMemo(() => {
-        const getPrecoFinal = (p: Product) => {
-            if (!isPromoActiveSafe(p) || !p.preco_promocional) {
-                return p.preco;
+    // Vitrine padrão (sem busca e sem filtros/ordenação ativos)
+    const defaultVitrineProducts = useMemo(() => {
+        return [...products].sort((a, b) => {
+            const aHasPromo = isPromoActiveSafe(a);
+            const bHasPromo = isPromoActiveSafe(b);
+
+            if (aHasPromo && !bHasPromo) return -1;
+            if (!aHasPromo && bHasPromo) return 1;
+
+            if (nowMs !== null) {
+                const limitMs = nowMs - diasNovo * 24 * 60 * 60 * 1000;
+                const aTime = a.created_at ? new Date(a.created_at).getTime() : NaN;
+                const bTime = b.created_at ? new Date(b.created_at).getTime() : NaN;
+                const aNew = !Number.isNaN(aTime) && aTime > limitMs;
+                const bNew = !Number.isNaN(bTime) && bTime > limitMs;
+
+                if (aNew && !bNew) return -1;
+                if (!aNew && bNew) return 1;
             }
-            return p.preco_promocional;
-        };
 
-        return products.filter(product => {
-            const term = normalizeString(debouncedSearchTerm);
-            const stopWords = ['de', 'da', 'do', 'e', 'para', 'com', 'em', 'um', 'uma'];
-            const tokens = term.split(/\s+/).filter(t => t.length > 0 && !stopWords.includes(t));
-            const combined = `${normalizeString(product.nome)} ${normalizeString(product.descricao)} ${normalizeString(getSearchableAvailabilityText(product))}`;
-            const matchSearch = !term || combined.includes(term) || (tokens.length > 0 && tokens.every(token => combined.includes(token)));
-
-            const matchCategory = selectedCategory ? product.categoria_id === selectedCategory : true;
-            const matchPrice = getPrecoFinal(product) >= priceRange[0] && getPrecoFinal(product) <= priceRange[1];
-            const matchStock = !inStockOnly || product.em_estoque;
-            const matchDiscount = !hasDiscountOnly || isPromoActiveSafe(product);
-
-            return matchSearch && matchCategory && matchPrice && matchStock && matchDiscount;
-        }).sort((a, b) => {
-            if (sortType === 'menor-preco') {
-                return getPrecoFinal(a) - getPrecoFinal(b);
-            } else if (sortType === 'maior-preco') {
-                return getPrecoFinal(b) - getPrecoFinal(a);
-            } else if (sortType === 'az') {
-                return a.nome.localeCompare(b.nome);
-            } else if (sortType === 'za') {
-                return b.nome.localeCompare(a.nome);
-            } else {
-                const aHasPromo = isPromoActiveSafe(a);
-                const bHasPromo = isPromoActiveSafe(b);
-
-                if (aHasPromo && !bHasPromo) return -1;
-                if (!aHasPromo && bHasPromo) return 1;
-
-                if (nowMs !== null) {
-                    const limitMs = nowMs - diasNovo * 24 * 60 * 60 * 1000;
-                    const aTime = a.created_at ? new Date(a.created_at).getTime() : NaN;
-                    const bTime = b.created_at ? new Date(b.created_at).getTime() : NaN;
-                    const aNew = !Number.isNaN(aTime) && aTime > limitMs;
-                    const bNew = !Number.isNaN(bTime) && bTime > limitMs;
-
-                    if (aNew && !bNew) return -1;
-                    if (!aNew && bNew) return 1;
-                }
-
-                return a.nome.localeCompare(b.nome);
-            }
+            return a.nome.localeCompare(b.nome);
         });
-    }, [products, debouncedSearchTerm, selectedCategory, priceRange, inStockOnly, hasDiscountOnly, sortType, nowMs, diasNovo, isPromoActiveSafe]);
+    }, [products, nowMs, diasNovo, isPromoActiveSafe]);
+
+    const displayedProducts = isCatalogQueryActive ? queryResults : defaultVitrineProducts;
+    const isGridLoading = isSearchDebouncing || (isCatalogQueryActive ? queryLoading : products.length === 0);
+    const gridHasMore = isCatalogQueryActive ? queryHasMore : hasMore;
+    const gridLoadingMore = isCatalogQueryActive ? loadingMoreQuery : loadingMore;
 
     const activeFilterCount = [
         searchTerm.trim() ? 1 : 0,
@@ -184,12 +324,15 @@ export default function HomeContent({ initialProducts, categories, diasNovo, ini
     const hasActiveFilters = activeFilterCount > 0;
 
     const resetFilters = () => {
+        queryAbortControllerRef.current?.abort();
         setSearchTerm('');
+        setDebouncedSearchTerm('');
         setSelectedCategory(null);
         setSortType('padrao');
         setPriceRange([0, 10000]);
         setInStockOnly(false);
         setHasDiscountOnly(false);
+        setQueryError(null);
     };
 
     const handleQuickView = (product: Product) => {
@@ -244,15 +387,17 @@ export default function HomeContent({ initialProducts, categories, diasNovo, ini
             />
 
             <ProductGrid
-                products={filteredProducts}
-                loading={products.length === 0}
+                products={displayedProducts}
+                loading={isGridLoading}
                 diasNovo={diasNovo}
                 onQuickView={handleQuickView}
-                hasMore={hasMore && searchTerm === '' && selectedCategory === null}
-                loadingMore={loadingMore}
+                hasMore={gridHasMore}
+                loadingMore={gridLoadingMore}
                 onLoadMore={handleLoadMore}
                 initialActivePromoIds={initialActivePromoIds}
                 nowMs={nowMs}
+                errorMessage={isCatalogQueryActive ? queryError : null}
+                onRetry={isCatalogQueryActive ? () => setRetryTick((prev) => prev + 1) : undefined}
             />
 
             <PersonalizedRecommendations products={products} diasNovo={diasNovo} onQuickView={handleQuickView} />

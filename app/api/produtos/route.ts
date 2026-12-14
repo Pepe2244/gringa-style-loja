@@ -6,98 +6,186 @@ import {
   PUBLIC_PRODUCT_COLUMNS_LEGACY,
   resolveProductPurchaseEligibility,
   stripInternalMerchantFields,
+  type MerchantProductInput,
 } from '@/lib/merchant';
+import {
+  filterAndSortCatalogProducts,
+  parseCatalogQueryParams,
+  type SearchableCatalogProduct,
+} from '@/lib/catalog-search';
 
 // Quebra o cache estático do Next.js. Garante leitura em tempo real.
 export const dynamic = 'force-dynamic';
 
-export async function GET(request: Request) {
-  try {
-    const url = new URL(request.url);
-    const from = Number(url.searchParams.get('from') ?? 0);
-    const limitParam = url.searchParams.get('limit');
-    const toParam = url.searchParams.get('to');
-    const limit = limitParam === null ? null : Number(limitParam);
-    const to = limit === null
-      ? Number(toParam ?? 11)
-      : from + limit - 1;
+const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
 
-    if (
-      !Number.isSafeInteger(from) || from < 0 || from > 10_000 ||
-      (limit !== null && (!Number.isSafeInteger(limit) || limit < 1 || limit > 48)) ||
-      !Number.isSafeInteger(to) || to < from || to - from + 1 > 48
-    ) {
-      return NextResponse.json({ error: 'Parâmetros de paginação inválidos.' }, { status: 400 });
-    }
+async function fetchCatalogBatch(params: {
+  columns: string;
+  from: number;
+  to: number;
+  categoria: number | null;
+  exclude: number | null;
+  inStockSqlFilter: boolean;
+  legacyInStockOnly?: boolean;
+}): Promise<{ data: Record<string, unknown>[] | null; error: unknown }> {
+  let query = supabase
+    .from('produtos')
+    .select(params.columns)
+    .order('created_at', { ascending: false })
+    .range(params.from, params.to);
 
-    const categoryId = url.searchParams.get('categoria')?.trim();
-    const excludeId = url.searchParams.get('exclude')?.trim();
-    if ((categoryId && categoryId.length > 100) || (excludeId && excludeId.length > 64)) {
-      return NextResponse.json({ error: 'Parâmetros de filtro inválidos.' }, { status: 400 });
-    }
-
-    const inStockOnly = url.searchParams.get('apenas_estoque') === 'true';
-
-    let numCategory: number | null = null;
-    if (categoryId) {
-      const parsedCategory = Number(categoryId);
-      if (Number.isSafeInteger(parsedCategory) && parsedCategory > 0) {
-        numCategory = parsedCategory;
-      } else {
-        return NextResponse.json({ error: 'Parâmetro categoria inválido.' }, { status: 400 });
-      }
-    }
-
-    let numEx: number | null = null;
-    if (excludeId) {
-      const parsedEx = Number(excludeId);
-      if (Number.isSafeInteger(parsedEx) && parsedEx > 0) {
-        numEx = parsedEx;
-      }
-    }
-
-    let query = supabase
-      .from('produtos')
-      .select(PUBLIC_PRODUCT_COLUMNS)
-      .order('created_at', { ascending: false })
-      .range(from, to);
-
-    if (inStockOnly) {
+  if (params.inStockSqlFilter) {
+    if (params.legacyInStockOnly) {
+      query = query.eq('em_estoque', true);
+    } else {
       query = query
         .or('em_estoque.eq.true,availability.eq.preorder,availability.eq.backorder')
         .or('availability.is.null,availability.neq.out_of_stock');
     }
+  }
 
-    if (numCategory !== null) {
-      query = query.eq('categoria_id', numCategory);
-    }
+  if (params.categoria !== null) {
+    query = query.eq('categoria_id', params.categoria);
+  }
 
-    if (numEx !== null) {
-      query = query.neq('id', numEx);
-    }
+  if (params.exclude !== null) {
+    query = query.neq('id', params.exclude);
+  }
 
-    let { data, error } = await query;
-    if (error && isColumnMissingError(error)) {
-      let fallbackQuery = supabase
-        .from('produtos')
-        .select(PUBLIC_PRODUCT_COLUMNS_LEGACY)
-        .order('created_at', { ascending: false })
-        .range(from, to);
-      if (inStockOnly) fallbackQuery = fallbackQuery.eq('em_estoque', true);
-      if (numCategory !== null) fallbackQuery = fallbackQuery.eq('categoria_id', numCategory);
-      if (numEx !== null) fallbackQuery = fallbackQuery.neq('id', numEx);
-      const fallback = await fallbackQuery;
-      data = fallback.data as any;
+  const res = await query;
+  return {
+    data: (res.data as unknown as Record<string, unknown>[] | null) ?? null,
+    error: res.error,
+  };
+}
+
+async function fetchAllPublicProductsForSearch(params: {
+  categoria: number | null;
+  exclude: number | null;
+}): Promise<SearchableCatalogProduct[]> {
+  const PAGE_SIZE = 1000;
+  const MAX_PAGES = 10;
+  const allRows: SearchableCatalogProduct[] = [];
+  let useLegacyColumns = false;
+
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const from = page * PAGE_SIZE;
+    const to = from + PAGE_SIZE - 1;
+    let { data, error } = await fetchCatalogBatch({
+      columns: useLegacyColumns ? PUBLIC_PRODUCT_COLUMNS_LEGACY : PUBLIC_PRODUCT_COLUMNS,
+      from,
+      to,
+      categoria: params.categoria,
+      exclude: params.exclude,
+      inStockSqlFilter: false,
+    });
+
+    if (error && !useLegacyColumns && isColumnMissingError(error)) {
+      useLegacyColumns = true;
+      const fallback = await fetchCatalogBatch({
+        columns: PUBLIC_PRODUCT_COLUMNS_LEGACY,
+        from,
+        to,
+        categoria: params.categoria,
+        exclude: params.exclude,
+        inStockSqlFilter: false,
+      });
+      data = fallback.data;
       error = fallback.error;
     }
-    if (error) throw error;
 
-    const sanitized = ((data as any[]) || []).map((row) => stripInternalMerchantFields(row));
-    const filtered = inStockOnly
-      ? sanitized.filter((row) => resolveProductPurchaseEligibility(row).purchasable)
-      : sanitized;
+    if (error) {
+      throw error;
+    }
 
-    return NextResponse.json(filtered);
+    const batch = data || [];
+    for (const row of batch) {
+      allRows.push(stripInternalMerchantFields(row) as unknown as SearchableCatalogProduct);
+    }
+
+    if (batch.length < PAGE_SIZE) {
+      break;
+    }
+  }
+
+  return allRows;
+}
+
+export async function GET(request: Request) {
+  try {
+    const url = new URL(request.url);
+    const parsed = parseCatalogQueryParams(url.searchParams);
+    if (!parsed.ok) {
+      return NextResponse.json({ error: parsed.error }, { status: parsed.status });
+    }
+
+    const queryParams = parsed.params;
+
+    if (!queryParams.requiresFullCatalogScan) {
+      let { data, error } = await fetchCatalogBatch({
+        columns: PUBLIC_PRODUCT_COLUMNS,
+        from: queryParams.from,
+        to: queryParams.to,
+        categoria: queryParams.categoria,
+        exclude: queryParams.exclude,
+        inStockSqlFilter: queryParams.apenasEstoque,
+      });
+
+      if (error && isColumnMissingError(error)) {
+        const fallback = await fetchCatalogBatch({
+          columns: PUBLIC_PRODUCT_COLUMNS_LEGACY,
+          from: queryParams.from,
+          to: queryParams.to,
+          categoria: queryParams.categoria,
+          exclude: queryParams.exclude,
+          inStockSqlFilter: queryParams.apenasEstoque,
+          legacyInStockOnly: true,
+        });
+        data = fallback.data;
+        error = fallback.error;
+      }
+
+      if (error) throw error;
+
+      const sanitized = (data || []).map((row) => stripInternalMerchantFields(row));
+      const filtered = queryParams.apenasEstoque
+        ? sanitized.filter(
+            (row) =>
+              resolveProductPurchaseEligibility(row as unknown as MerchantProductInput).purchasable
+          )
+        : sanitized;
+
+      return NextResponse.json(filtered);
+    }
+
+    const catalogProducts = await fetchAllPublicProductsForSearch({
+      categoria: queryParams.categoria,
+      exclude: queryParams.exclude,
+    });
+
+    const result = filterAndSortCatalogProducts(catalogProducts, queryParams, Date.now());
+
+    if (queryParams.includeMeta) {
+      return NextResponse.json(
+        {
+          items: result.items,
+          total: result.total,
+          hasMore: result.hasMore,
+          from: queryParams.from,
+          limit: queryParams.limit,
+        },
+        { status: 200, headers: NO_STORE_HEADERS }
+      );
+    }
+
+    return NextResponse.json(result.items, {
+      status: 200,
+      headers: {
+        ...NO_STORE_HEADERS,
+        'X-Total-Count': String(result.total),
+        'X-Has-More': String(result.hasMore),
+      },
+    });
   } catch (error) {
     console.error('Erro em GET /api/produtos:', error);
     return NextResponse.json({ error: 'Erro ao buscar produtos.' }, { status: 500 });

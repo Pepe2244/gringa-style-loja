@@ -16,6 +16,8 @@ interface ProductGridProps {
     id?: string;
     initialActivePromoIds?: number[];
     nowMs?: number | null;
+    errorMessage?: string | null;
+    onRetry?: () => void;
 }
 
 export default function ProductGrid({
@@ -30,6 +32,8 @@ export default function ProductGrid({
     id = 'vitrine-produtos',
     initialActivePromoIds,
     nowMs,
+    errorMessage,
+    onRetry,
 }: ProductGridProps) {
     return (
         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%' }}>
@@ -51,6 +55,34 @@ export default function ProductGrid({
                     Array.from({ length: 8 }).map((_, i) => (
                         <ProductCardSkeleton key={i} />
                     ))
+                ) : errorMessage ? (
+                    <div
+                        role="alert"
+                        style={{
+                            color: '#ffb4b4',
+                            textAlign: 'center',
+                            width: '100%',
+                            gridColumn: '1 / -1',
+                            padding: '28px 16px',
+                            backgroundColor: 'rgba(220, 38, 38, 0.12)',
+                            border: '1px solid rgba(248, 113, 113, 0.45)',
+                            borderRadius: '10px',
+                        }}
+                    >
+                        <p style={{ margin: '0 0 12px 0', fontSize: '1.05em', fontWeight: 600 }}>
+                            {errorMessage}
+                        </p>
+                        {onRetry && (
+                            <button
+                                type="button"
+                                onClick={onRetry}
+                                className="btn btn-secundario"
+                                style={{ padding: '8px 20px', borderRadius: '20px' }}
+                            >
+                                Tentar novamente
+                            </button>
+                        )}
+                    </div>
                 ) : products.length === 0 ? (
                     <p style={{ color: 'white', textAlign: 'center', fontSize: '1.2em', width: '100%', gridColumn: '1 / -1' }}>
                         Nenhum produto encontrado para sua busca.
@@ -70,7 +102,7 @@ export default function ProductGrid({
                 )}
             </div>
 
-            {hasMore && products.length > 0 && !loading && (
+            {hasMore && products.length > 0 && !loading && !errorMessage && (
                 <button 
                     onClick={onLoadMore} 
                     disabled={loadingMore}
