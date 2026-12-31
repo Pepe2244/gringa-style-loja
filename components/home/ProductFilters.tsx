@@ -4,6 +4,7 @@ import { Category } from '@/types';
 import Link from 'next/link';
 import { Search, X, ChevronDown, ChevronUp, SlidersHorizontal, RotateCcw } from 'lucide-react';
 import { useState, useEffect } from 'react';
+import { getCanonicalCategorySlug } from '@/utils/slugify';
 
 interface ProductFiltersProps {
     searchTerm: string;
@@ -292,7 +293,7 @@ export default function ProductFilters({
                         {categories.map((cat) => (
                             <Link
                                 key={cat.id}
-                                href={`/categoria/${cat.id}`}
+                                href={`/categoria/${getCanonicalCategorySlug(cat)}`}
                                 aria-current={selectedCategory === cat.id ? 'page' : undefined}
                                 style={{
                                     padding: '5px 12px',

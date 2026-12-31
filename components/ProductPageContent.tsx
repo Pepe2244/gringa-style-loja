@@ -18,6 +18,7 @@ import {
 } from '@/lib/merchant';
 import Link from 'next/link';
 import { useToast } from '@/context/ToastContext';
+import { getCanonicalCategorySlug } from '@/utils/slugify';
 
 const DirectPurchaseModal = dynamic(() => import('@/components/modals/DirectPurchaseModal'), { ssr: false });
 import { Share2, ShieldCheck, Truck, CreditCard, ChevronDown, ChevronUp, ChevronLeft, ChevronRight, Play } from 'lucide-react';
@@ -485,7 +486,7 @@ export default function ProductPageContent({
                     items={[
                         {
                             label: resolvedCategoryName || 'Produtos',
-                            href: product.categoria_id ? `/categoria/${product.categoria_id}` : '/loja'
+                            href: product.categoria_id ? `/categoria/${getCanonicalCategorySlug({ id: product.categoria_id, nome: resolvedCategoryName })}` : '/loja'
                         },
                         { label: product.nome }
                     ]}

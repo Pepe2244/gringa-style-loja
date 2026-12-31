@@ -5,52 +5,12 @@ import { BreadcrumbSchema, ProductSchema } from '@/components/SEO/StructuredData
 import { notFound, permanentRedirect } from 'next/navigation';
 import { buildCanonicalUrl, siteConfig } from '@/lib/site-config';
 import { fetchProductBySlugOrId, getCachedCategories, getCachedRelatedProducts } from '@/lib/product-service';
-import { getCanonicalProductSlug } from '@/utils/slugify';
+import { getCanonicalCategorySlug, getCanonicalProductSlug } from '@/utils/slugify';
 import { isProntaEntrega, stripAvailabilityTags } from '@/utils/productAvailability';
 import { isProductPromoActive } from '@/lib/checkout-pricing';
 import { getActiveCampaign } from '@/lib/campaign-service';
 import { resolveMerchantOffer, stripInternalMerchantFields } from '@/lib/merchant';
-
-function truncateAtWord(text: string, max = 155): string {
-    if (text.length <= max) return text;
-    const limit = max - 1;
-    const lastSpace = text.lastIndexOf(' ', limit);
-    const cut = lastSpace > 0 ? text.slice(0, lastSpace) : text.slice(0, limit);
-    return `${cut.trimEnd()}…`;
-}
-
-// Formata o título dinamicamente para não estourar os 60 caracteres da SERP do Google
-function formatSEOTitle(nome: string, precoFormatado: string, emEstoque: boolean, prontaEntrega: boolean): string {
-    const estoqueBadge = !emEstoque ? 'Indisponível' : prontaEntrega ? 'Pronta Entrega' : 'Sob Encomenda';
-    const nomeLimpo = nome
-        .split('---')[0]
-        .replace(/\s*[|\-–—]\s*gringa\s+style\s*$/i, '')
-        .trim();
-
-    if (!emEstoque) {
-        const unavailableWithBadge = `${nomeLimpo} | ${estoqueBadge} | Gringa Style`;
-        if (unavailableWithBadge.length <= 60) return unavailableWithBadge;
-    }
-
-    if (prontaEntrega && precoFormatado) {
-        const readyWithPrice = `${nomeLimpo} - R$ ${precoFormatado} | Pronta Entrega | Gringa Style`;
-        if (readyWithPrice.length <= 60) return readyWithPrice;
-    }
-
-    if (precoFormatado) {
-        const candidateWithPrice = `${nomeLimpo} - R$ ${precoFormatado} | Gringa Style`;
-        if (candidateWithPrice.length <= 60) return candidateWithPrice;
-    }
-
-    const candidateWithBadge = `${nomeLimpo} | ${estoqueBadge} | Gringa Style`;
-    if (candidateWithBadge.length <= 60) return candidateWithBadge;
-
-    if (`${nomeLimpo} | Gringa Style`.length <= 60) {
-        return `${nomeLimpo} | Gringa Style`;
-    }
-
-    return `${nomeLimpo.substring(0, 42)}... | Gringa Style`;
-}
+import { formatSEODescription, formatSEOTitle } from '@/lib/product-seo';
 
 interface Props {
     params: Promise<{ id: string }>;
@@ -138,14 +98,13 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
         )
     );
 
-    // Limpa tags HTML e resumos quebrados
-    const descricaoLimpa = product.descricao?.replace(/<[^>]*>?/gm, '').replace(/\s+/g, ' ').trim() || '';
-    
     // Descrição orientada a conversão (CTR) para os snippets do Google
-    const description = truncateAtWord(
-        `Compre ${product.nome}${precoFormatado ? ` por R$ ${precoFormatado}` : ''}. ${estoqueTexto}, PIX com desconto e até 12x no cartão. ${descricaoLimpa}`,
-        155
-    );
+    const description = formatSEODescription({
+        nome: product.nome,
+        precoFormatado,
+        estoqueTexto,
+        descricao: product.descricao,
+    });
 
     return {
         title: {
@@ -242,7 +201,7 @@ export default async function ProductPage({ params }: Props) {
                 { name: 'Início', url: '/' },
                 { name: 'Loja', url: '/loja' },
                 ...(product.categoria_id && categoryName ? [
-                    { name: categoryName, url: `/categoria/${product.categoria_id}` }
+                    { name: categoryName, url: `/categoria/${getCanonicalCategorySlug({ id: product.categoria_id, nome: categoryName })}` }
                 ] : []),
                 { name: product.nome, url: productUrl }
             ]} />

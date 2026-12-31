@@ -2,12 +2,13 @@ import { Metadata } from 'next';
 import { supabase } from '@/lib/supabase';
 import { Product, Category } from '@/types';
 import CategoryPageContent from '@/components/home/CategoryPageContent';
-import { notFound } from 'next/navigation';
+import { notFound, permanentRedirect } from 'next/navigation';
 import { buildCanonicalUrl, siteConfig } from '@/lib/site-config';
 import { BreadcrumbSchema, CollectionPageSchema, ItemListSchema } from '@/components/SEO/StructuredData';
 import { resolveAbsoluteUrl, getCachedCategories, isColumnMissingError } from '@/lib/product-service';
 import { getCachedValue } from '@/lib/cache';
 import { isProductPromoActive } from '@/lib/checkout-pricing';
+import { getCanonicalCategorySlug, slugify } from '@/utils/slugify';
 import {
     PUBLIC_PRODUCT_COLUMNS,
     PUBLIC_PRODUCT_COLUMNS_LEGACY,
@@ -48,46 +49,36 @@ interface Props {
     params: Promise<{ id: string }>;
 }
 
+function findCategoryByParam(categories: any[], param: string): Category | undefined {
+    const trimmed = param.trim();
+    if (/^\d+$/.test(trimmed)) {
+        const numericId = parseInt(trimmed, 10);
+        if (Number.isSafeInteger(numericId) && numericId > 0) {
+            const byId = categories.find((c: any) => Number(c.id) === numericId);
+            if (byId) return byId as Category;
+        }
+    }
+
+    const normalized = slugify(trimmed);
+    return categories.find((c: any) => {
+        const canonical = getCanonicalCategorySlug(c);
+        return canonical === trimmed || (normalized.length > 0 && canonical === normalized);
+    }) as Category | undefined;
+}
+
 export async function generateStaticParams() {
     const { data: categories } = await supabase
         .from('categorias')
-        .select('id')
+        .select('id, nome')
         .order('nome');
 
-    return categories?.map((cat) => ({ id: String(cat.id) })) || [];
+    return categories?.map((cat) => ({ id: getCanonicalCategorySlug(cat) })) || [];
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
     const { id } = await params;
-    const categoryId = parseInt(id, 10);
-
-    if (!Number.isSafeInteger(categoryId) || categoryId <= 0) {
-        return {
-            title: { absolute: 'Categoria não encontrada | Gringa Style' },
-            description: 'Categoria de produtos não encontrada.',
-        };
-    }
-
-    const [categories, sampleProductRes] = await Promise.all([
-        getCachedCategories(),
-        Promise.resolve(
-            supabase
-                .from('produtos')
-                .select('imagens, media_urls')
-                .eq('categoria_id', categoryId)
-                .limit(1)
-                .maybeSingle()
-        ).catch((err) => {
-            console.warn('[CategoriaMetadata] falha ao buscar imagem de amostra:', err);
-            return { data: null, error: null };
-        }),
-    ]);
-
-    if (sampleProductRes?.error) {
-        console.warn('[CategoriaMetadata] erro ao buscar imagem de amostra:', sampleProductRes.error);
-    }
-
-    const category = categories.find((c: any) => Number(c.id) === categoryId);
+    const categories = await getCachedCategories();
+    const category = findCategoryByParam(categories, id);
 
     if (!category) {
         return {
@@ -96,11 +87,29 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
         };
     }
 
+    const categoryId = Number(category.id);
+    const sampleProductRes = await Promise.resolve(
+        supabase
+            .from('produtos')
+            .select('imagens, media_urls')
+            .eq('categoria_id', categoryId)
+            .limit(1)
+            .maybeSingle()
+    ).catch((err) => {
+        console.warn('[CategoriaMetadata] falha ao buscar imagem de amostra:', err);
+        return { data: null, error: null };
+    });
+
+    if (sampleProductRes?.error) {
+        console.warn('[CategoriaMetadata] erro ao buscar imagem de amostra:', sampleProductRes.error);
+    }
+
+    const canonicalSlug = getCanonicalCategorySlug(category);
     const categoryName = category.nome;
     const rawTitle = `${categoryName} | Compre Online | Gringa Style`;
     const title = rawTitle.length <= 60 ? rawTitle : `${categoryName} | Gringa Style`;
     const description = `${categoryName} para soldadores profissionais: máscaras, EPIs e acessórios para soldagem TIG/MIG. Envio para todo o Brasil, PIX e até 12x no cartão.`;
-    const canonicalUrl = buildCanonicalUrl(`/categoria/${id}`);
+    const canonicalUrl = buildCanonicalUrl(`/categoria/${canonicalSlug}`);
 
     const rawSampleMedia = (Array.isArray(sampleProductRes.data?.media_urls) && sampleProductRes.data.media_urls.length > 0)
         ? sampleProductRes.data.media_urls
@@ -109,9 +118,12 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     const firstImageUrl = sampleMedia.find((u) => !u.includes('.mp4') && !u.includes('.webm'));
     const categoryOgImage = firstImageUrl ? resolveAbsoluteUrl(firstImageUrl) : `${siteConfig.appUrl}/imagens/logo_gringa_style.png`;
 
+    const isEmptyCategory = !sampleProductRes?.error && !sampleProductRes?.data;
+
     return {
         title: { absolute: title },
         description,
+        ...(isEmptyCategory ? { robots: { index: false, follow: true } } : {}),
         keywords: [categoryName, 'máscara de solda', 'epi soldador', 'solda tig', 'gringa style', 'acessórios solda'],
         alternates: { canonical: canonicalUrl },
         openGraph: {
@@ -141,22 +153,23 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function CategoriaPage({ params }: Props) {
     const { id } = await params;
-    const categoryId = parseInt(id, 10);
+    const categories = await getCachedCategories();
+    const category = findCategoryByParam(categories, id);
 
-    if (!Number.isSafeInteger(categoryId) || categoryId <= 0) {
+    if (!category) {
         notFound();
     }
 
-    const [categories, products] = await Promise.all([
-        getCachedCategories(),
-        getCachedCategoryProducts(categoryId),
-    ]);
+    const canonicalSlug = getCanonicalCategorySlug(category);
+    if (id !== canonicalSlug) {
+        permanentRedirect(`/categoria/${canonicalSlug}`);
+    }
 
-    const category = categories.find((c: any) => Number(c.id) === categoryId) as Category | undefined;
-    if (!category) notFound();
+    const categoryId = Number(category.id);
+    const products = await getCachedCategoryProducts(categoryId);
 
     const activePromoIds = products.filter((p) => isProductPromoActive(p)).map((p) => p.id);
-    const canonicalUrl = buildCanonicalUrl(`/categoria/${id}`);
+    const canonicalUrl = buildCanonicalUrl(`/categoria/${canonicalSlug}`);
     const schemaProducts = products.map((p) => ({
         id: p.id,
         nome: p.nome,
@@ -180,17 +193,21 @@ export default async function CategoriaPage({ params }: Props) {
                 { name: 'Loja', url: '/loja' },
                 { name: category.nome, url: canonicalUrl },
             ]} />
-            <ItemListSchema
-                products={schemaProducts}
-                pageUrl={canonicalUrl}
-                name={`${category.nome} | Gringa Style`}
-            />
-            <CollectionPageSchema page={{
-                name: `${category.nome} | Gringa Style`,
-                description: `${category.nome} para soldadores profissionais na Gringa Style.`,
-                url: canonicalUrl,
-                products: schemaProducts,
-            }} />
+            {schemaProducts.length > 0 && (
+                <>
+                    <ItemListSchema
+                        products={schemaProducts}
+                        pageUrl={canonicalUrl}
+                        name={`${category.nome} | Gringa Style`}
+                    />
+                    <CollectionPageSchema page={{
+                        name: `${category.nome} | Gringa Style`,
+                        description: `${category.nome} para soldadores profissionais na Gringa Style.`,
+                        url: canonicalUrl,
+                        products: schemaProducts,
+                    }} />
+                </>
+            )}
             <CategoryPageContent category={category} products={products} initialActivePromoIds={activePromoIds} />
         </>
     );

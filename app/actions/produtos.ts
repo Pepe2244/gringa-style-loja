@@ -4,7 +4,7 @@ import { revalidatePath, revalidateTag, updateTag } from 'next/cache';
 import { isAdminAuthenticated } from '@/lib/admin-auth';
 import { submitToIndexNow } from '@/lib/indexnow';
 import { clearProductServiceCache } from '@/lib/product-service';
-import { getCanonicalProductSlug } from '@/utils/slugify';
+import { getCanonicalCategorySlug, getCanonicalProductSlug } from '@/utils/slugify';
 import { siteConfig } from '@/lib/site-config';
 
 export async function revalidateProductCache() {
@@ -57,7 +57,7 @@ export async function revalidateProductCache() {
             
             const [allProdsRes, allCatsRes] = await Promise.all([
                 adminClient.from('produtos').select('id, nome, slug'),
-                adminClient.from('categorias').select('id')
+                adminClient.from('categorias').select('id, nome')
             ]);
 
             if (allProdsRes.data) {
@@ -73,8 +73,10 @@ export async function revalidateProductCache() {
 
             if (allCatsRes.data) {
                 for (const cat of allCatsRes.data) {
+                    const canonicalSlug = getCanonicalCategorySlug(cat);
+                    revalidatePath(`/categoria/${canonicalSlug}`, 'page');
                     revalidatePath(`/categoria/${cat.id}`, 'page');
-                    categoryUrls.push(`${siteConfig.appUrl}/categoria/${cat.id}`);
+                    categoryUrls.push(`${siteConfig.appUrl}/categoria/${canonicalSlug}`);
                 }
             }
         } catch (indErr) {

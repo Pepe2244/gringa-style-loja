@@ -2,13 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import { submitToIndexNow } from '@/lib/indexnow';
 import { supabase } from '@/lib/supabase';
 import { siteConfig } from '@/lib/site-config';
-import { getCanonicalProductSlug } from '@/utils/slugify';
+import { getCanonicalCategorySlug, getCanonicalProductSlug } from '@/utils/slugify';
 import { isAdminAuthenticated, isValidAdminPassword } from '@/lib/admin-auth';
 
 async function collectAllCanonicalUrls(): Promise<string[]> {
   const [produtosRes, categoriasRes] = await Promise.all([
     supabase.from('produtos').select('id, nome, slug').order('id', { ascending: false }),
-    supabase.from('categorias').select('id').order('nome'),
+    supabase.from('categorias').select('id, nome').order('nome'),
   ]);
 
   const staticUrls = [
@@ -23,7 +23,7 @@ async function collectAllCanonicalUrls(): Promise<string[]> {
   ];
 
   const categoryUrls = (categoriasRes.data || []).map(
-    (c: any) => `${siteConfig.appUrl}/categoria/${c.id}`
+    (c: any) => `${siteConfig.appUrl}/categoria/${getCanonicalCategorySlug(c)}`
   );
 
   const productUrls = (produtosRes.data || []).map((p: any) => {

@@ -73,3 +73,7 @@ export function getCanonicalProductSlug(product: { id?: number | string; nome?: 
 
     return String(product.id || '');
 }
+
+export function getCanonicalCategorySlug(category: { id: number | string; nome?: string | null }): string {
+    return slugify(category.nome) || String(category.id);
+}

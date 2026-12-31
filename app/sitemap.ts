@@ -2,7 +2,7 @@ import { MetadataRoute } from 'next';
 import { PHASE_PRODUCTION_BUILD } from 'next/constants';
 import { supabase } from '@/lib/supabase';
 import { siteConfig } from '@/lib/site-config';
-import { getCanonicalProductSlug } from '@/utils/slugify';
+import { getCanonicalCategorySlug, getCanonicalProductSlug } from '@/utils/slugify';
 import { isColumnMissingError } from '@/lib/product-service';
 
 export const revalidate = 3600; // Revalida o sitemap a cada 1 hora
@@ -110,7 +110,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       .map((category) => {
         const lastMod = categoryLatestDate.get(Number(category.id));
         return {
-          url: `${baseUrl}/categoria/${category.id}`,
+          url: `${baseUrl}/categoria/${getCanonicalCategorySlug(category)}`,
           ...(lastMod ? { lastModified: lastMod } : {}),
           changeFrequency: 'weekly' as const,
           priority: 0.8,

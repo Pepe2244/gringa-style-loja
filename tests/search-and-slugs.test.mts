@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { slugify, getCanonicalProductSlug } from '../utils/slugify.ts';
+import { slugify, getCanonicalProductSlug, getCanonicalCategorySlug } from '../utils/slugify.ts';
 import { buildCanonicalUrl, buildStorageUrl, isLegacyDeadStorageUrl } from '../lib/site-config.ts';
 
 function normalizeSlug(str: string): string {
@@ -78,6 +78,33 @@ test('getCanonicalProductSlug maps all legacy and HTML-entity slugs to canonical
     assert.equal(
         getCanonicalProductSlug({ slug: 'botina-miura-premium-em-couro-nobuck---conforto-ttico-e-resistncia-extrema' }),
         'botina-miura-premium-em-couro-nobuck-conforto-tatico-e-resistencia-extrema'
+    );
+});
+
+test('getCanonicalCategorySlug generates clean slugs with fallback to ID', () => {
+    assert.equal(
+        getCanonicalCategorySlug({ id: 5, nome: 'Máscaras de Solda' }),
+        'mascaras-de-solda'
+    );
+    assert.equal(
+        getCanonicalCategorySlug({ id: 12, nome: 'Bonés & Acessórios' }),
+        'bones-acessorios'
+    );
+    assert.equal(
+        getCanonicalCategorySlug({ id: 7, nome: '' }),
+        '7'
+    );
+    assert.equal(
+        getCanonicalCategorySlug({ id: 8, nome: null }),
+        '8'
+    );
+    assert.equal(
+        getCanonicalCategorySlug({ id: 9, nome: undefined }),
+        '9'
+    );
+    assert.equal(
+        getCanonicalCategorySlug({ id: 10, nome: '   Proteção   ---  Tática / EPI!!!   ' }),
+        'protecao-tatica-epi'
     );
 });
 
