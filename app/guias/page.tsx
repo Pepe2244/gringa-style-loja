@@ -4,7 +4,7 @@ import { buildCanonicalUrl } from '@/lib/site-config';
 import { ShieldCheck, Flame, Eye, Wrench, HelpCircle, ArrowRight } from 'lucide-react';
 
 export const metadata: Metadata = {
-  title: 'Guias Técnicos e Dúvidas sobre Equipamentos de Solda | Gringa Style',
+  title: 'Guias Técnicos e Dúvidas sobre Equipamentos de Solda',
   description:
     'Guias práticos para soldadores: como escolher máscara de solda personalizada, camisa retardante a chamas, lente passiva Oudopanda 1/1/1/1 vs automática e cabo ergonômico para tocha TIG.',
   alternates: {
@@ -194,14 +194,14 @@ export default function GuiasPage() {
                 <div className="flex flex-wrap gap-3 pt-2">
                   <Link
                     href={guide.productLink.href}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--cor-destaque,#ff6a00)] text-black font-bold text-xs uppercase tracking-wider hover:opacity-90 transition-opacity"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--cor-destaque,#ff6a00)] !text-black font-bold text-xs uppercase tracking-wider hover:opacity-90 transition-opacity"
                   >
                     {guide.productLink.label}
                     <ArrowRight className="w-4 h-4" />
                   </Link>
                   <Link
                     href={guide.categoryLink.href}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-white/15 text-white font-semibold text-xs uppercase tracking-wider hover:bg-white/5 transition-colors"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-white/15 !text-white font-semibold text-xs uppercase tracking-wider hover:bg-white/5 transition-colors"
                   >
                     {guide.categoryLink.label}
                   </Link>
