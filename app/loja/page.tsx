@@ -80,12 +80,25 @@ export default async function LojaPage() {
     ),
     getCachedValue(
       async () => {
-        const { data, error } = await supabase.from('categorias').select('*').order('nome');
+        const [{ data, error }, usedRes] = await Promise.all([
+          supabase.from('categorias').select('*').order('nome'),
+          supabase.from('produtos').select('categoria_id').not('categoria_id', 'is', null),
+        ]);
         if (error) throw error;
-        return data || [];
+        const categoriesList = data || [];
+        if (usedRes.error) {
+          console.warn('[LojaPage] falha ao filtrar categorias vazias:', usedRes.error);
+          return categoriesList;
+        }
+        const usedCategoryIds = new Set(
+          (usedRes.data || [])
+            .map((row: { categoria_id: number | null }) => Number(row.categoria_id))
+            .filter((id: number) => Number.isFinite(id)),
+        );
+        return categoriesList.filter((cat: { id: number }) => usedCategoryIds.has(Number(cat.id)));
       },
       ['loja-categories-list'],
-      ['categorias', 'loja'],
+      ['categorias', 'produtos', 'loja'],
       60,
     ).catch((err) => {
       console.error('[LojaPage] categorias indisponíveis:', err);

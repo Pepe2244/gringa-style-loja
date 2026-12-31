@@ -8,12 +8,12 @@ export const revalidate = 60;
 
 export const metadata: Metadata = {
   title: {
-    absolute: 'GS Soluções Industriais | Soldas Especiais, Mecânica e Engenharia de Manutenção',
+    absolute: 'GS Soluções Industriais | Soldas Especiais e Manutenção',
   },
   description: 'Soluções avançadas em soldas especiais de alta integridade, recuperação dimensional de peças e manutenção mecânica industrial em todo o Brasil.',
   alternates: { canonical: buildCanonicalUrl('/gs-servicos-industriais') },
   openGraph: {
-    title: 'GS Soluções Industriais | Soldas Especiais, Mecânica e Engenharia de Manutenção',
+    title: 'GS Soluções Industriais | Soldas Especiais e Manutenção',
     description: 'Soluções avançadas em soldas especiais de alta integridade, recuperação dimensional de peças e manutenção mecânica industrial em todo o Brasil.',
     url: buildCanonicalUrl('/gs-servicos-industriais'),
     siteName: 'GS Soluções Industriais',
@@ -23,7 +23,7 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: 'summary_large_image',
-    title: 'GS Soluções Industriais | Soldas Especiais e Mecânica Industrial',
+    title: 'GS Soluções Industriais | Soldas Especiais e Manutenção',
     description: 'Soluções industriais especializadas em soldas de alta precisão, recuperação de ativos e engenharia de manutenção.',
     images: [new URL('/imagens/logo_gs_servicos_industriais_v2.png', siteConfig.appUrl).toString()],
   },
@@ -47,7 +47,7 @@ export default async function GSServicosIndustriaisRoute() {
     <>
       <WebPageSchema
         page={{
-          name: 'GS Soluções Industriais | Soldas Especiais, Mecânica e Engenharia de Manutenção',
+          name: 'GS Soluções Industriais | Soldas Especiais e Manutenção',
           description: 'Soluções avançadas em soldas especiais de alta integridade, recuperação dimensional de peças e manutenção mecânica industrial em todo o Brasil.',
           url: buildCanonicalUrl('/gs-servicos-industriais'),
         }}

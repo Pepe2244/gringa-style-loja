@@ -14,12 +14,9 @@ export default function robots(): MetadataRoute.Robots {
   const commonDisallow = [
     '/admin',
     '/admin/',
-    '/carrinho',
-    '/carrinho/',
     '/pagamento',
     '/pagamento/',
     '/busca',
-    '/favoritos',
     '/acompanhar-rifa',
     '/api/',
   ];
