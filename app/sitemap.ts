@@ -22,6 +22,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${baseUrl}/rifa`, changeFrequency: 'daily', priority: 0.8 },
     { url: `${baseUrl}/historico`, changeFrequency: 'weekly', priority: 0.7 },
     { url: `${baseUrl}/sobre`, changeFrequency: 'monthly', priority: 0.7 },
+    { url: `${baseUrl}/guias`, changeFrequency: 'monthly', priority: 0.7 },
     { url: `${baseUrl}/gs-servicos-industriais`, changeFrequency: 'monthly', priority: 0.7 },
     { url: `${baseUrl}/devolucao-e-reembolso`, changeFrequency: 'monthly', priority: 0.6 },
     { url: `${baseUrl}/privacidade`, changeFrequency: 'yearly', priority: 0.4 },

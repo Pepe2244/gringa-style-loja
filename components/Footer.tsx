@@ -151,17 +151,18 @@ export default function Footer() {
                     <p><Link href="/gs-servicos-industriais">GS Soluções Industriais</Link></p>
                     <p><Link href="/rifa">Ações e Rifas</Link></p>
                     <p><Link href="/historico">Histórico de Rifas</Link></p>
+                    <p><Link href="/guias">Guias e Dúvidas</Link></p>
                     <p><Link href="/devolucao-e-reembolso">Devolução e Reembolso</Link></p>
                     <p><Link href="/privacidade">Política de Privacidade</Link></p>
                 </div>
 
                 <div className="rodape-coluna">
                     <h3>Categorias</h3>
-                    <p><Link href="/categoria/6">Máscaras de Solda</Link></p>
-                    <p><Link href="/categoria/9">Lentes de Solda</Link></p>
-                    <p><Link href="/categoria/7">Acessórios e Tochas TIG</Link></p>
-                    <p><Link href="/categoria/4">Camisas e Vestuário</Link></p>
-                    <p><Link href="/categoria/5">Bonés</Link></p>
+                    <p><Link href="/categoria/mascaras">Máscaras de Solda</Link></p>
+                    <p><Link href="/categoria/lentes">Lentes de Solda</Link></p>
+                    <p><Link href="/categoria/acessorios">Acessórios e Tochas TIG</Link></p>
+                    <p><Link href="/categoria/camisas">Camisas e Vestuário</Link></p>
+                    <p><Link href="/categoria/bones">Bonés</Link></p>
                 </div>
                 
                 <div className="rodape-coluna">
