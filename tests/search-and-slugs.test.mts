@@ -55,6 +55,30 @@ test('getCanonicalProductSlug maps all legacy and HTML-entity slugs to canonical
         getCanonicalProductSlug({ slug: 'mascara-de-solda-personalizada-gringa-style-couro-legitimo-e-alta-performance' }),
         'mascara-de-solda-personalizada-gringa-style-couro-legitimo-alta-performance'
     );
+    assert.equal(
+        getCanonicalProductSlug({ slug: 'mscara-de-solda-profissional-em-fibra-de-vidro' }),
+        'mascara-de-solda-profissional-em-fibra-de-vidro'
+    );
+    assert.equal(
+        getCanonicalProductSlug({ slug: 'estilo-tropical---mscara-de-solda-em-fibra-de-vidro-personalizada' }),
+        'estilo-tropical-mascara-de-solda-em-fibra-de-vidro-personalizada'
+    );
+    assert.equal(
+        getCanonicalProductSlug({ slug: 'kit-guerreiro-gtaw---gringa-style' }),
+        'kit-guerreiro-gtaw-gringa-style'
+    );
+    assert.equal(
+        getCanonicalProductSlug({ slug: 'kit-guerreiro-gtaw-' }),
+        'kit-guerreiro-gtaw-gringa-style'
+    );
+    assert.equal(
+        getCanonicalProductSlug({ slug: 'kit-gringa-style-air--mscara-minimalista-white--botina-miura-premium' }),
+        'kit-gringa-style-air-mascara-minimalista-white-botina-miura-premium'
+    );
+    assert.equal(
+        getCanonicalProductSlug({ slug: 'botina-miura-premium-em-couro-nobuck---conforto-ttico-e-resistncia-extrema' }),
+        'botina-miura-premium-em-couro-nobuck-conforto-tatico-e-resistencia-extrema'
+    );
 });
 
 test('isLegacyDeadStorageUrl detects dead Supabase project and buildStorageUrl sanitizes it', () => {

@@ -22,6 +22,12 @@ const LEGACY_SLUG_MAP: Record<string, string> = {
     'mascara-de-solda-gringa-style-croco-green-sand': 'mascara-de-solda-gringa-style-linha-sand-croco',
     '8-bon-gringa-style-aba-curva': 'bone-gringa-style-aba-curva',
     '12-bon-snapback-gringa-style---bordado-3d-em-alto-relevo': 'bone-snapback-gringa-style-bordado-3d-em-alto-relevo',
+    'mscara-de-solda-profissional-em-fibra-de-vidro': 'mascara-de-solda-profissional-em-fibra-de-vidro',
+    'estilo-tropical---mscara-de-solda-em-fibra-de-vidro-personalizada': 'estilo-tropical-mascara-de-solda-em-fibra-de-vidro-personalizada',
+    'kit-guerreiro-gtaw---gringa-style': 'kit-guerreiro-gtaw-gringa-style',
+    'kit-guerreiro-gtaw-': 'kit-guerreiro-gtaw-gringa-style',
+    'kit-gringa-style-air--mscara-minimalista-white--botina-miura-premium': 'kit-gringa-style-air-mascara-minimalista-white-botina-miura-premium',
+    'botina-miura-premium-em-couro-nobuck---conforto-ttico-e-resistncia-extrema': 'botina-miura-premium-em-couro-nobuck-conforto-tatico-e-resistencia-extrema',
 };
 
 /**

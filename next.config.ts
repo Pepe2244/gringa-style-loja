@@ -235,6 +235,37 @@ const nextConfig: NextConfig = {
         destination: '/produto/bone-snapback-gringa-style-bordado-3d-em-alto-relevo',
         permanent: true,
       },
+      // Slugs legados identificados no Google Search Console
+      {
+        source: '/produto/mscara-de-solda-profissional-em-fibra-de-vidro',
+        destination: '/produto/mascara-de-solda-profissional-em-fibra-de-vidro',
+        permanent: true,
+      },
+      {
+        source: '/produto/estilo-tropical---mscara-de-solda-em-fibra-de-vidro-personalizada',
+        destination: '/produto/estilo-tropical-mascara-de-solda-em-fibra-de-vidro-personalizada',
+        permanent: true,
+      },
+      {
+        source: '/produto/kit-guerreiro-gtaw---gringa-style',
+        destination: '/produto/kit-guerreiro-gtaw-gringa-style',
+        permanent: true,
+      },
+      {
+        source: '/produto/kit-guerreiro-gtaw-',
+        destination: '/produto/kit-guerreiro-gtaw-gringa-style',
+        permanent: true,
+      },
+      {
+        source: '/produto/kit-gringa-style-air--mscara-minimalista-white--botina-miura-premium',
+        destination: '/produto/kit-gringa-style-air-mascara-minimalista-white-botina-miura-premium',
+        permanent: true,
+      },
+      {
+        source: '/produto/botina-miura-premium-em-couro-nobuck---conforto-ttico-e-resistncia-extrema',
+        destination: '/produto/botina-miura-premium-em-couro-nobuck-conforto-tatico-e-resistencia-extrema',
+        permanent: true,
+      },
       // 2. Rotas antigas e links obsoletos mapeados
       {
         source: '/pages/contact',
