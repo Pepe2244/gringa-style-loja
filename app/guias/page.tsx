@@ -132,13 +132,13 @@ export default function GuiasPage() {
   };
 
   return (
-    <main className="min-h-screen bg-[#0c0c0d] text-neutral-100 py-14 px-4 sm:px-6 lg:px-8">
+    <div className="w-full min-h-screen overflow-x-clip bg-[#0c0c0d] text-neutral-100 py-10 sm:py-14 px-4 sm:px-6 lg:px-8">
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(faqSchema) }}
       />
 
-      <div className="max-w-5xl mx-auto space-y-12">
+      <div className="w-full max-w-5xl mx-auto space-y-10 sm:space-y-12">
         <header className="text-center space-y-4 border-b border-white/10 pb-10">
           <p className="text-xs font-semibold uppercase tracking-[0.25em] text-[var(--cor-destaque,#ff6a00)]">
             Conteúdo Técnico &amp; Dúvidas Frequentes
@@ -162,18 +162,18 @@ export default function GuiasPage() {
               <article
                 key={guide.id}
                 id={guide.id}
-                className="rounded-xl border border-white/10 bg-[#141416] p-6 sm:p-8 space-y-5 hover:border-white/20 transition-colors"
+                className="w-full overflow-hidden rounded-xl border border-white/10 bg-[#141416] p-5 sm:p-8 space-y-5 hover:border-white/20 transition-colors"
               >
-                <div className="flex items-start gap-4">
-                  <div className="p-3 rounded-lg bg-[var(--cor-destaque,#ff6a00)]/10 text-[var(--cor-destaque,#ff6a00)] border border-[var(--cor-destaque,#ff6a00)]/20 flex-shrink-0">
-                    <Icon className="w-6 h-6" />
+                <div className="flex items-start gap-3 sm:gap-4">
+                  <div className="p-2.5 sm:p-3 rounded-lg bg-[var(--cor-destaque,#ff6a00)]/10 text-[var(--cor-destaque,#ff6a00)] border border-[var(--cor-destaque,#ff6a00)]/20 flex-shrink-0">
+                    <Icon className="w-5 h-5 sm:w-6 sm:h-6" />
                   </div>
-                  <div className="space-y-1">
+                  <div className="min-w-0 flex-1 space-y-1">
                     <p className="text-xs font-semibold uppercase tracking-widest text-neutral-400">
                       {guide.eyebrow}
                     </p>
                     <h2
-                      className="text-2xl font-bold text-white"
+                      className="text-xl sm:text-2xl font-bold text-white break-words"
                       style={{ fontFamily: 'var(--fonte-titulos)' }}
                     >
                       {guide.title}
@@ -181,27 +181,27 @@ export default function GuiasPage() {
                   </div>
                 </div>
 
-                <p className="text-neutral-300 leading-relaxed text-sm sm:text-base">
+                <p className="text-neutral-300 leading-relaxed text-sm sm:text-base break-words">
                   {guide.description}
                 </p>
 
-                <ul className="space-y-2 text-sm text-neutral-300 list-disc list-inside">
+                <ul className="space-y-2 text-sm text-neutral-300 list-disc list-inside break-words">
                   {guide.highlights.map((item) => (
                     <li key={item}>{item}</li>
                   ))}
                 </ul>
 
-                <div className="flex flex-wrap gap-3 pt-2">
+                <div className="flex flex-col sm:flex-row sm:flex-wrap gap-3 pt-2">
                   <Link
                     href={guide.productLink.href}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--cor-destaque,#ff6a00)] !text-black font-bold text-xs uppercase tracking-wider hover:opacity-90 transition-opacity"
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--cor-destaque,#ff6a00)] !text-black font-bold text-xs uppercase tracking-wider hover:opacity-90 transition-opacity"
                   >
                     {guide.productLink.label}
-                    <ArrowRight className="w-4 h-4" />
+                    <ArrowRight className="w-4 h-4 flex-shrink-0" />
                   </Link>
                   <Link
                     href={guide.categoryLink.href}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-white/15 !text-white font-semibold text-xs uppercase tracking-wider hover:bg-white/5 transition-colors"
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg border border-white/15 !text-white font-semibold text-xs uppercase tracking-wider hover:bg-white/5 transition-colors"
                   >
                     {guide.categoryLink.label}
                   </Link>
@@ -236,6 +236,6 @@ export default function GuiasPage() {
           </div>
         </section>
       </div>
-    </main>
+    </div>
   );
 }
